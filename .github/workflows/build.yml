@@ -15,22 +15,1720 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Auto-Organize Source Paths
+      - name: Generate Clean 1.21.11 Source Files
         run: |
+          rm -rf src
           mkdir -p src/main/resources
-          find . -name "fabric.mod.json" ! -path "./src/main/resources/fabric.mod.json" -exec mv {} src/main/resources/fabric.mod.json \;
-          find . -name "probot.mixins.json" ! -path "./src/main/resources/probot.mixins.json" -exec mv {} src/main/resources/probot.mixins.json \;
-          for f in $(find . -name "*.java"); do
-            pkg=$(grep -E "^package " "$f" | head -n 1 | sed -E 's/package ([^;]+);/\1/' | tr -d '\r' | tr '.' '/')
-            if [ -n "$pkg" ]; then
-              target_dir="src/main/java/$pkg"
-              mkdir -p "$target_dir"
-              target_file="$target_dir/$(basename "$f")"
-              if [ "$(realpath "$f")" != "$(realpath "$target_file")" ]; then
-                mv "$f" "$target_file"
-              fi
-            fi
-          done
+          mkdir -p src/main/java/com/probot/gui
+          mkdir -p src/main/java/com/probot/mixin
+          mkdir -p src/main/java/com/probot/module
+          mkdir -p src/main/java/com/probot/util
+
+          cat << 'EOF' > src/main/resources/fabric.mod.json
+          {
+            "schemaVersion": 1,
+            "id": "probot",
+            "version": "${version}",
+            "name": "ProBot PvP",
+            "description": "Legit Anti-Cheat Safe Client-Side PvP Bot for Minecraft 1.21.11",
+            "authors": [
+              "ProBot"
+            ],
+            "environment": "client",
+            "entrypoints": {
+              "client": [
+                "com.probot.ProBotClient"
+              ]
+            },
+            "mixins": [
+              "probot.mixins.json"
+            ],
+            "depends": {
+              "fabricloader": ">=0.16.0",
+              "minecraft": "*",
+              "java": ">=21"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/probot.mixins.json
+          {
+            "required": true,
+            "minVersion": "0.8",
+            "package": "com.probot.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": [
+              "MinecraftClientMixin"
+            ],
+            "injectors": {
+              "defaultRequire": 1
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/ProBotClient.java
+          package com.probot;
+
+          import com.probot.gui.ClickGuiScreen;
+          import com.probot.module.ModuleManager;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.network.chat.Component;
+          import org.lwjgl.glfw.GLFW;
+
+          public class ProBotClient implements ClientModInitializer {
+              private static final ModuleManager MODULE_MANAGER = new ModuleManager();
+              private static boolean wasKeyCDown = false;
+              private static boolean wasKeyRightShiftDown = false;
+
+              @Override
+              public void onInitializeClient() {
+                  MODULE_MANAGER.init();
+              }
+
+              public static ModuleManager getModuleManager() {
+                  return MODULE_MANAGER;
+              }
+
+              public static void onClientTick(Minecraft mc) {
+                  if (mc == null) {
+                      return;
+                  }
+
+                  long windowHandle = GLFW.glfwGetCurrentContext();
+                  if (windowHandle != 0L) {
+                      boolean cDown = GLFW.glfwGetKey(windowHandle, GLFW.GLFW_KEY_C) == GLFW.GLFW_PRESS;
+                      boolean rShiftDown = GLFW.glfwGetKey(windowHandle, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
+
+                      boolean cTriggered = cDown && !wasKeyCDown;
+                      boolean rShiftTriggered = rShiftDown && !wasKeyRightShiftDown;
+
+                      wasKeyCDown = cDown;
+                      wasKeyRightShiftDown = rShiftDown;
+
+                      if (cTriggered || rShiftTriggered) {
+                          if (mc.screen == null && mc.player != null) {
+                              mc.setScreen(new ClickGuiScreen(Component.literal("ProBot ClickGUI")));
+                          } else if (mc.screen instanceof ClickGuiScreen && rShiftTriggered) {
+                              mc.setScreen(null);
+                          }
+                      }
+                  }
+
+                  if (mc.player != null && mc.level != null && mc.gameMode != null) {
+                      MODULE_MANAGER.onTick(mc);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/mixin/MinecraftClientMixin.java
+          package com.probot.mixin;
+
+          import com.probot.ProBotClient;
+          import net.minecraft.client.Minecraft;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          @Mixin(Minecraft.class)
+          public class MinecraftClientMixin {
+              @Inject(method = "tick", at = @At("HEAD"))
+              private void onTickHead(CallbackInfo ci) {
+                  ProBotClient.onClientTick((Minecraft) (Object) this);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/util/RotationUtil.java
+          package com.probot.util;
+
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.util.Mth;
+          import net.minecraft.world.entity.Entity;
+          import net.minecraft.world.phys.Vec3;
+
+          public final class RotationUtil {
+              private RotationUtil() {
+              }
+
+              public static float[] getRotationsTo(LocalPlayer player, Vec3 targetPos) {
+                  double eyeX = player.getX();
+                  double eyeY = player.getEyeY();
+                  double eyeZ = player.getZ();
+
+                  double diffX = targetPos.x - eyeX;
+                  double diffY = targetPos.y - eyeY;
+                  double diffZ = targetPos.z - eyeZ;
+                  double horizontalDist = Math.sqrt(diffX * diffX + diffZ * diffZ);
+
+                  float yaw = (float) (Math.atan2(diffZ, diffX) * (180.0 / Math.PI)) - 90.0f;
+                  float pitch = (float) (-(Math.atan2(diffY, horizontalDist) * (180.0 / Math.PI)));
+
+                  return new float[]{Mth.wrapDegrees(yaw), Mth.clamp(pitch, -90.0f, 90.0f)};
+              }
+
+              public static void rotateBodyAndHeadOnly(LocalPlayer player, Vec3 targetPos) {
+                  float[] rots = getRotationsTo(player, targetPos);
+                  player.yBodyRot = rots[0];
+                  player.yHeadRot = rots[0];
+              }
+
+              public static void rotateBodyAndHeadToEntity(LocalPlayer player, Entity target) {
+                  Vec3 aimPoint = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.65, target.getZ());
+                  rotateBodyAndHeadOnly(player, aimPoint);
+              }
+
+              public static void executeWithSameTickRotation(LocalPlayer player, float targetYaw, float targetPitch, Runnable action) {
+                  float originalYaw = player.getYRot();
+                  float originalPitch = player.getXRot();
+                  try {
+                      player.setYRot(targetYaw);
+                      player.setXRot(targetPitch);
+                      player.yHeadRot = targetYaw;
+                      player.yBodyRot = targetYaw;
+                      action.run();
+                  } finally {
+                      player.setYRot(originalYaw);
+                      player.setXRot(originalPitch);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/util/InventoryUtil.java
+          package com.probot.util;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.world.inventory.ClickType;
+          import net.minecraft.world.item.Item;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.Items;
+
+          import java.util.Locale;
+          import java.util.function.Predicate;
+
+          public final class InventoryUtil {
+              public static final int CHEST_ARMOR_SLOT_ID = 6;
+              public static final int OFFHAND_SLOT_ID = 45;
+
+              private InventoryUtil() {
+              }
+
+              public static boolean selectHotbarSlot(LocalPlayer player, int slot) {
+                  if (slot < 0 || slot > 8) {
+                      return false;
+                  }
+                  if (player.getInventory().getSelectedSlot() != slot) {
+                      player.getInventory().setSelectedSlot(slot);
+                  }
+                  return true;
+              }
+
+              public static int findHotbarSlot(LocalPlayer player, Item item) {
+                  for (int i = 0; i < 9; i++) {
+                      ItemStack stack = player.getInventory().getItem(i);
+                      if (!stack.isEmpty() && stack.is(item)) {
+                          return i;
+                      }
+                  }
+                  return -1;
+              }
+
+              public static int findHotbarSlotMatching(LocalPlayer player, Predicate<ItemStack> predicate) {
+                  for (int i = 0; i < 9; i++) {
+                      ItemStack stack = player.getInventory().getItem(i);
+                      if (!stack.isEmpty() && predicate.test(stack)) {
+                          return i;
+                      }
+                  }
+                  return -1;
+              }
+
+              public static int findBestSwordHotbarSlot(LocalPlayer player) {
+                  Item[] priority = new Item[]{
+                          Items.NETHERITE_SWORD,
+                          Items.DIAMOND_SWORD,
+                          Items.IRON_SWORD,
+                          Items.STONE_SWORD,
+                          Items.GOLDEN_SWORD,
+                          Items.WOODEN_SWORD
+                  };
+                  for (Item sword : priority) {
+                      int slot = findHotbarSlot(player, sword);
+                      if (slot != -1) {
+                          return slot;
+                      }
+                  }
+                  return findHotbarSlotMatching(player, stack ->
+                          stack.getItem().toString().toLowerCase(Locale.ROOT).contains("sword"));
+              }
+
+              public static int findGoldenAppleHotbarSlot(LocalPlayer player) {
+                  int enchanted = findHotbarSlot(player, Items.ENCHANTED_GOLDEN_APPLE);
+                  if (enchanted != -1) {
+                      return enchanted;
+                  }
+                  return findHotbarSlot(player, Items.GOLDEN_APPLE);
+              }
+
+              public static int findSpearOrTridentHotbarSlot(LocalPlayer player) {
+                  int trident = findHotbarSlot(player, Items.TRIDENT);
+                  if (trident != -1) {
+                      return trident;
+                  }
+                  return findHotbarSlotMatching(player, stack ->
+                          stack.getItem().toString().toLowerCase(Locale.ROOT).contains("spear"));
+              }
+
+              public static int findInventoryMenuSlot(LocalPlayer player, Predicate<ItemStack> predicate) {
+                  for (int i = 0; i < 36; i++) {
+                      ItemStack stack = player.getInventory().getItem(i);
+                      if (!stack.isEmpty() && predicate.test(stack)) {
+                          return i < 9 ? i + 36 : i;
+                      }
+                  }
+                  return -1;
+              }
+
+              public static boolean isChestplateItem(ItemStack stack) {
+                  if (stack.isEmpty()) {
+                      return false;
+                  }
+                  return stack.is(Items.NETHERITE_CHESTPLATE)
+                          || stack.is(Items.DIAMOND_CHESTPLATE)
+                          || stack.is(Items.IRON_CHESTPLATE)
+                          || stack.is(Items.GOLDEN_CHESTPLATE)
+                          || stack.is(Items.CHAINMAIL_CHESTPLATE)
+                          || stack.is(Items.LEATHER_CHESTPLATE)
+                          || stack.getItem().toString().toLowerCase(Locale.ROOT).contains("chestplate");
+              }
+
+              public static void swapInventorySlotWithContainerSlot(Minecraft mc, LocalPlayer player, int sourceMenuSlot, int targetContainerSlot) {
+                  if (mc.gameMode == null || sourceMenuSlot < 0) {
+                      return;
+                  }
+                  int containerId = player.inventoryMenu.containerId;
+                  mc.gameMode.handleInventoryMouseClick(containerId, sourceMenuSlot, 0, ClickType.PICKUP, player);
+                  mc.gameMode.handleInventoryMouseClick(containerId, targetContainerSlot, 0, ClickType.PICKUP, player);
+                  mc.gameMode.handleInventoryMouseClick(containerId, sourceMenuSlot, 0, ClickType.PICKUP, player);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/util/MovementUtil.java
+          package com.probot.util;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.world.phys.Vec3;
+
+          public final class MovementUtil {
+              private MovementUtil() {
+              }
+
+              public static void moveTowardWorldPosition(Minecraft mc, LocalPlayer player, Vec3 targetPos, float strafeAmount, boolean sprint, boolean jump) {
+                  double dx = targetPos.x - player.getX();
+                  double dz = targetPos.z - player.getZ();
+                  float desiredWorldYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
+                  applyRelativeDirectionalKeys(mc, player, desiredWorldYaw, 1.0f, strafeAmount, sprint, jump);
+              }
+
+              public static void moveAwayFromWorldPosition(Minecraft mc, LocalPlayer player, Vec3 threatPos, boolean sprint, boolean jump) {
+                  double dx = player.getX() - threatPos.x;
+                  double dz = player.getZ() - threatPos.z;
+                  float awayWorldYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
+                  applyRelativeDirectionalKeys(mc, player, awayWorldYaw, 1.0f, 0.0f, sprint, jump);
+              }
+
+              public static void applyRelativeDirectionalKeys(Minecraft mc, LocalPlayer player, float desiredWorldYaw, float forwardDrive, float strafeDrive, boolean sprint, boolean jump) {
+                  double relativeAngleRad = (desiredWorldYaw - player.getYRot()) * (Math.PI / 180.0);
+                  float cos = (float) Math.cos(relativeAngleRad);
+                  float sin = (float) Math.sin(relativeAngleRad);
+
+                  float localForward = forwardDrive * cos - strafeDrive * sin;
+                  float localLeft = -forwardDrive * sin - strafeDrive * cos;
+
+                  boolean pressUp = localForward > 0.25f;
+                  boolean pressDown = localForward < -0.25f;
+                  boolean pressLeft = localLeft > 0.25f;
+                  boolean pressRight = localLeft < -0.25f;
+
+                  mc.options.keyUp.setDown(pressUp);
+                  mc.options.keyDown.setDown(pressDown);
+                  mc.options.keyLeft.setDown(pressLeft);
+                  mc.options.keyRight.setDown(pressRight);
+                  mc.options.keySprint.setDown(sprint && pressUp);
+                  mc.options.keyJump.setDown(jump);
+              }
+
+              public static void releaseMovementKeys(Minecraft mc) {
+                  mc.options.keyUp.setDown(false);
+                  mc.options.keyDown.setDown(false);
+                  mc.options.keyLeft.setDown(false);
+                  mc.options.keyRight.setDown(false);
+                  mc.options.keyJump.setDown(false);
+                  mc.options.keySprint.setDown(false);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/util/TargetUtil.java
+          package com.probot.util;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.entity.Mob;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.phys.AABB;
+
+          import java.util.Comparator;
+          import java.util.List;
+
+          public final class TargetUtil {
+              private TargetUtil() {
+              }
+
+              public static LivingEntity findTarget(Minecraft mc, boolean targetPlayers, boolean targetMobs, boolean nearestOnly, double maxRange) {
+                  if (mc.level == null || mc.player == null) {
+                      return null;
+                  }
+                  LocalPlayer self = mc.player;
+                  double maxDistSqr = maxRange * maxRange;
+                  AABB searchBox = self.getBoundingBox().inflate(maxRange);
+
+                  Comparator<LivingEntity> comparator = nearestOnly
+                          ? Comparator.comparingDouble(self::distanceToSqr)
+                          : Comparator.comparingDouble((LivingEntity e) -> e.getHealth() + e.getAbsorptionAmount())
+                          .thenComparingDouble(self::distanceToSqr);
+
+                  List<LivingEntity> entities = mc.level.getEntitiesOfClass(
+                          LivingEntity.class,
+                          searchBox,
+                          entity -> isValidTarget(self, entity, targetPlayers, targetMobs, maxDistSqr)
+                  );
+
+                  return entities.stream().min(comparator).orElse(null);
+              }
+
+              private static boolean isValidTarget(LocalPlayer self, LivingEntity entity, boolean targetPlayers, boolean targetMobs, double maxDistSqr) {
+                  if (entity == self || !entity.isAlive() || entity.isSpectator()) {
+                      return false;
+                  }
+                  if (self.distanceToSqr(entity) > maxDistSqr) {
+                      return false;
+                  }
+                  if (entity instanceof Player otherPlayer) {
+                      return targetPlayers && !otherPlayer.isCreative();
+                  }
+                  if (entity instanceof Mob) {
+                      return targetMobs;
+                  }
+                  return false;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/module/ModuleManager.java
+          package com.probot.module;
+
+          import net.minecraft.client.Minecraft;
+
+          public class ModuleManager {
+              private final AutoSwordModule autoSwordModule = new AutoSwordModule();
+              private final AutoCrystalModule autoCrystalModule = new AutoCrystalModule();
+              private final AutoElytraMaceModule autoElytraMaceModule = new AutoElytraMaceModule();
+              private final AutoTotemModule autoTotemModule = new AutoTotemModule();
+
+              public void init() {
+              }
+
+              public void onTick(Minecraft mc) {
+                  autoTotemModule.onTick(mc);
+                  autoSwordModule.onTick(mc);
+                  autoCrystalModule.onTick(mc);
+                  autoElytraMaceModule.onTick(mc);
+              }
+
+              public AutoSwordModule getAutoSwordModule() {
+                  return autoSwordModule;
+              }
+
+              public AutoCrystalModule getAutoCrystalModule() {
+                  return autoCrystalModule;
+              }
+
+              public AutoElytraMaceModule getAutoElytraMaceModule() {
+                  return autoElytraMaceModule;
+              }
+
+              public AutoTotemModule getAutoTotemModule() {
+                  return autoTotemModule;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/module/AutoSwordModule.java
+          package com.probot.module;
+
+          import com.probot.util.InventoryUtil;
+          import com.probot.util.MovementUtil;
+          import com.probot.util.RotationUtil;
+          import com.probot.util.TargetUtil;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.core.Direction;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.item.Items;
+          import net.minecraft.world.level.block.Blocks;
+          import net.minecraft.world.phys.BlockHitResult;
+          import net.minecraft.world.phys.Vec3;
+
+          public class AutoSwordModule {
+              private boolean enabled = false;
+              private boolean targetNearestOnly = true;
+              private boolean targetPlayers = true;
+              private boolean targetMobs = false;
+              private boolean autoWebSingle = true;
+              private boolean lowHpWebRunGap = true;
+
+              private int strafeDirection = 1;
+              private int strafeSwapTimer = 0;
+              private int webbedTargetEntityId = -1;
+              private boolean retreatingAndGapping = false;
+              private boolean holdingEatKey = false;
+
+              public void onTick(Minecraft mc) {
+                  if (!enabled) {
+                      return;
+                  }
+
+                  LocalPlayer player = mc.player;
+                  if (player == null || mc.level == null || mc.gameMode == null) {
+                      return;
+                  }
+
+                  LivingEntity target = TargetUtil.findTarget(mc, targetPlayers, targetMobs, targetNearestOnly, 36.0);
+                  if (target == null) {
+                      stopEatingIfActive(mc);
+                      MovementUtil.releaseMovementKeys(mc);
+                      webbedTargetEntityId = -1;
+                      retreatingAndGapping = false;
+                      return;
+                  }
+
+                  if (target.getId() != webbedTargetEntityId) {
+                      webbedTargetEntityId = -1;
+                  }
+
+                  float currentHp = player.getHealth();
+                  if (lowHpWebRunGap && currentHp <= 9.0f) {
+                      retreatingAndGapping = true;
+                  } else if (retreatingAndGapping && currentHp >= 15.0f) {
+                      retreatingAndGapping = false;
+                      stopEatingIfActive(mc);
+                  }
+
+                  if (retreatingAndGapping) {
+                      handleLowHpWebRunAndGap(mc, player, target);
+                      return;
+                  }
+
+                  stopEatingIfActive(mc);
+                  RotationUtil.rotateBodyAndHeadToEntity(player, target);
+
+                  if (autoWebSingle && webbedTargetEntityId != target.getId()) {
+                      if (tryPlaceSingleWebAtEnemyFeet(mc, player, target)) {
+                          webbedTargetEntityId = target.getId();
+                      }
+                  }
+
+                  int swordSlot = InventoryUtil.findBestSwordHotbarSlot(player);
+                  if (swordSlot != -1) {
+                      InventoryUtil.selectHotbarSlot(player, swordSlot);
+                  }
+
+                  strafeSwapTimer++;
+                  if (strafeSwapTimer >= 22 || player.hurtTime == 9) {
+                      strafeDirection = -strafeDirection;
+                      strafeSwapTimer = 0;
+                  }
+
+                  double distance = player.distanceTo(target);
+                  float forwardComponent = distance > 3.15 ? 1.0f : (distance < 2.25 ? -0.6f : 0.25f);
+                  float strafeComponent = distance <= 5.0 ? strafeDirection * 0.9f : 0.0f;
+                  boolean shouldJumpForCrit = distance <= 3.6 && player.onGround();
+
+                  double dx = target.getX() - player.getX();
+                  double dz = target.getZ() - player.getZ();
+                  float desiredYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
+
+                  MovementUtil.applyRelativeDirectionalKeys(
+                          mc,
+                          player,
+                          desiredYaw,
+                          forwardComponent,
+                          strafeComponent,
+                          true,
+                          shouldJumpForCrit || player.horizontalCollision
+                  );
+
+                  if (distance <= 3.25) {
+                      float charge = player.getAttackStrengthScale(0.5f);
+                      boolean isFallingForCrit = !player.onGround() && player.fallDistance > 0.075 && player.getDeltaMovement().y < -0.05;
+                      if (charge >= 0.92f && (isFallingForCrit || (!shouldJumpForCrit && player.fallDistance <= 0.0))) {
+                          Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.6, target.getZ());
+                          float[] rots = RotationUtil.getRotationsTo(player, hitAim);
+                          RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                              mc.gameMode.attack(player, target);
+                              player.swing(InteractionHand.MAIN_HAND);
+                          });
+                      }
+                  }
+              }
+
+              private void handleLowHpWebRunAndGap(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  if (webbedTargetEntityId != target.getId() && player.distanceTo(target) <= 4.3f) {
+                      if (tryPlaceSingleWebAtEnemyFeet(mc, player, target)) {
+                          webbedTargetEntityId = target.getId();
+                      }
+                  }
+
+                  Vec3 threatPos = new Vec3(target.getX(), target.getY(), target.getZ());
+                  MovementUtil.moveAwayFromWorldPosition(mc, player, threatPos, true, player.horizontalCollision);
+
+                  int gapSlot = InventoryUtil.findGoldenAppleHotbarSlot(player);
+                  if (gapSlot != -1) {
+                      InventoryUtil.selectHotbarSlot(player, gapSlot);
+                      mc.options.keyUse.setDown(true);
+                      holdingEatKey = true;
+                      if (!player.isUsingItem()) {
+                          mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                      }
+                  } else {
+                      retreatingAndGapping = false;
+                      stopEatingIfActive(mc);
+                  }
+              }
+
+              private boolean tryPlaceSingleWebAtEnemyFeet(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  if (mc.level == null || mc.gameMode == null) {
+                      return false;
+                  }
+                  if (player.distanceTo(target) > 4.25f) {
+                      return false;
+                  }
+                  BlockPos feetPos = target.blockPosition();
+                  if (mc.level.getBlockState(feetPos).is(Blocks.COBWEB)) {
+                      return true;
+                  }
+                  if (!mc.level.getBlockState(feetPos).canBeReplaced()) {
+                      return false;
+                  }
+                  int webSlot = InventoryUtil.findHotbarSlot(player, Items.COBWEB);
+                  if (webSlot == -1) {
+                      return false;
+                  }
+
+                  int previousSlot = player.getInventory().getSelectedSlot();
+                  InventoryUtil.selectHotbarSlot(player, webSlot);
+
+                  Vec3 hitVec = new Vec3(feetPos.getX() + 0.5, feetPos.getY() + 0.5, feetPos.getZ() + 0.5);
+                  float[] rots = RotationUtil.getRotationsTo(player, hitVec);
+                  BlockHitResult hitResult = new BlockHitResult(hitVec, Direction.UP, feetPos, false);
+
+                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                      mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult);
+                      player.swing(InteractionHand.MAIN_HAND);
+                  });
+
+                  InventoryUtil.selectHotbarSlot(player, previousSlot);
+                  return true;
+              }
+
+              private void stopEatingIfActive(Minecraft mc) {
+                  if (holdingEatKey) {
+                      mc.options.keyUse.setDown(false);
+                      holdingEatKey = false;
+                  }
+              }
+
+              public boolean isEnabled() {
+                  return enabled;
+              }
+
+              public void setEnabled(boolean enabled) {
+                  this.enabled = enabled;
+                  if (!enabled) {
+                      Minecraft mc = Minecraft.getInstance();
+                      stopEatingIfActive(mc);
+                      MovementUtil.releaseMovementKeys(mc);
+                      retreatingAndGapping = false;
+                      webbedTargetEntityId = -1;
+                  }
+              }
+
+              public boolean isTargetNearestOnly() {
+                  return targetNearestOnly;
+              }
+
+              public void setTargetNearestOnly(boolean targetNearestOnly) {
+                  this.targetNearestOnly = targetNearestOnly;
+              }
+
+              public boolean isTargetPlayers() {
+                  return targetPlayers;
+              }
+
+              public void setTargetPlayers(boolean targetPlayers) {
+                  this.targetPlayers = targetPlayers;
+              }
+
+              public boolean isTargetMobs() {
+                  return targetMobs;
+              }
+
+              public void setTargetMobs(boolean targetMobs) {
+                  this.targetMobs = targetMobs;
+              }
+
+              public boolean isAutoWebSingle() {
+                  return autoWebSingle;
+              }
+
+              public void setAutoWebSingle(boolean autoWebSingle) {
+                  this.autoWebSingle = autoWebSingle;
+              }
+
+              public boolean isLowHpWebRunGap() {
+                  return lowHpWebRunGap;
+              }
+
+              public void setLowHpWebRunGap(boolean lowHpWebRunGap) {
+                  this.lowHpWebRunGap = lowHpWebRunGap;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/module/AutoCrystalModule.java
+          package com.probot.module;
+
+          import com.probot.util.InventoryUtil;
+          import com.probot.util.MovementUtil;
+          import com.probot.util.RotationUtil;
+          import com.probot.util.TargetUtil;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.core.Direction;
+          import net.minecraft.util.Mth;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.entity.Entity;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
+          import net.minecraft.world.item.Items;
+          import net.minecraft.world.level.ClipContext;
+          import net.minecraft.world.level.block.Blocks;
+          import net.minecraft.world.level.block.RespawnAnchorBlock;
+          import net.minecraft.world.level.block.state.BlockState;
+          import net.minecraft.world.phys.AABB;
+          import net.minecraft.world.phys.BlockHitResult;
+          import net.minecraft.world.phys.HitResult;
+          import net.minecraft.world.phys.Vec3;
+
+          import java.util.List;
+
+          public class AutoCrystalModule {
+              private boolean enabled = false;
+              private boolean targetPlayers = true;
+              private boolean targetMobs = false;
+              private boolean safePathAutoPearl = true;
+              private boolean smartAutoObsidian = true;
+              private boolean safeHoleAutoAnchor = true;
+
+              private int pearlCooldownTicks = 0;
+              private boolean swordHitPrimedForCrystal = false;
+              private BlockPos activeObsidianBase = null;
+              private int actionCooldownTicks = 0;
+
+              public void onTick(Minecraft mc) {
+                  if (pearlCooldownTicks > 0) {
+                      pearlCooldownTicks--;
+                  }
+                  if (actionCooldownTicks > 0) {
+                      actionCooldownTicks--;
+                  }
+
+                  if (!enabled) {
+                      return;
+                  }
+
+                  LocalPlayer player = mc.player;
+                  if (player == null || mc.level == null || mc.gameMode == null) {
+                      return;
+                  }
+
+                  LivingEntity target = TargetUtil.findTarget(mc, targetPlayers, targetMobs, true, 48.0);
+                  if (target == null) {
+                      MovementUtil.releaseMovementKeys(mc);
+                      swordHitPrimedForCrystal = false;
+                      activeObsidianBase = null;
+                      return;
+                  }
+
+                  RotationUtil.rotateBodyAndHeadToEntity(player, target);
+
+                  double dist = player.distanceTo(target);
+                  Vec3 targetVec = new Vec3(target.getX(), target.getY(), target.getZ());
+                  MovementUtil.moveTowardWorldPosition(
+                          mc,
+                          player,
+                          targetVec,
+                          0.0f,
+                          true,
+                          player.horizontalCollision
+                  );
+
+                  if (safePathAutoPearl && dist > 7.5 && pearlCooldownTicks == 0) {
+                      if (tryThrowSafePathPearl(mc, player, target)) {
+                          pearlCooldownTicks = 25;
+                          return;
+                      }
+                  }
+
+                  EndCrystal nearbyCrystal = findEndCrystalNearTarget(mc, player, target);
+                  if (nearbyCrystal != null) {
+                      detonateEndCrystal(mc, player, nearbyCrystal);
+                      swordHitPrimedForCrystal = false;
+                      return;
+                  }
+
+                  if (safeHoleAutoAnchor && isEntityInOrNearHole(mc, target) && dist <= 4.5) {
+                      if (executeSafeHoleAnchorSequence(mc, player, target)) {
+                          return;
+                      }
+                  }
+
+                  boolean sameYLevel = Math.abs(player.getY() - target.getY()) <= 1.25;
+                  if (sameYLevel && dist <= 3.3 && !swordHitPrimedForCrystal) {
+                      int swordSlot = InventoryUtil.findBestSwordHotbarSlot(player);
+                      if (swordSlot != -1 && player.getAttackStrengthScale(0.5f) >= 0.85f) {
+                          InventoryUtil.selectHotbarSlot(player, swordSlot);
+                          Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.6, target.getZ());
+                          float[] rots = RotationUtil.getRotationsTo(player, hitAim);
+                          RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                              mc.gameMode.attack(player, target);
+                              player.swing(InteractionHand.MAIN_HAND);
+                          });
+                          swordHitPrimedForCrystal = true;
+                          return;
+                      }
+                  }
+
+                  if (dist <= 4.8) {
+                      BlockPos crystalBase = findExistingCrystalBase(mc, player, target);
+                      if (crystalBase == null && smartAutoObsidian) {
+                          crystalBase = placeSingleSmartObsidianBase(mc, player, target);
+                      }
+                      if (crystalBase != null) {
+                          placeEndCrystalOnBase(mc, player, crystalBase);
+                      }
+                  }
+              }
+
+              private static AABB boxForBlock(BlockPos pos) {
+                  return new AABB(
+                          pos.getX(),
+                          pos.getY(),
+                          pos.getZ(),
+                          pos.getX() + 1.0,
+                          pos.getY() + 1.0,
+                          pos.getZ() + 1.0
+                  );
+              }
+
+              private static Vec3 centerOfBlock(BlockPos pos) {
+                  return new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+              }
+
+              private boolean tryThrowSafePathPearl(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  int pearlSlot = InventoryUtil.findHotbarSlot(player, Items.ENDER_PEARL);
+                  if (pearlSlot == -1 || mc.level == null || mc.gameMode == null) {
+                      return false;
+                  }
+
+                  Vec3 targetGoal = new Vec3(target.getX(), target.getY() + 0.5, target.getZ());
+                  float[] baseRots = RotationUtil.getRotationsTo(player, targetGoal);
+                  float baseYaw = baseRots[0];
+
+                  float[] candidatePitches = new float[]{-52.0f, -45.0f, -38.0f, -32.0f, -26.0f, -20.0f, -15.0f, -60.0f};
+                  float[] yawOffsets = new float[]{0.0f, -4.0f, 4.0f, -8.0f, 8.0f};
+
+                  for (float pitch : candidatePitches) {
+                      for (float yawOffset : yawOffsets) {
+                          float testYaw = Mth.wrapDegrees(baseYaw + yawOffset);
+                          if (simulateClearPearlArc(mc, player, testYaw, pitch, targetGoal)) {
+                              int prevSlot = player.getInventory().getSelectedSlot();
+                              InventoryUtil.selectHotbarSlot(player, pearlSlot);
+                              RotationUtil.executeWithSameTickRotation(player, testYaw, pitch, () -> {
+                                  mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                                  player.swing(InteractionHand.MAIN_HAND);
+                              });
+                              InventoryUtil.selectHotbarSlot(player, prevSlot);
+                              return true;
+                          }
+                      }
+                  }
+                  return false;
+              }
+
+              private boolean simulateClearPearlArc(Minecraft mc, LocalPlayer player, float yaw, float pitch, Vec3 destination) {
+                  if (mc.level == null) {
+                      return false;
+                  }
+                  Vec3 currentPos = new Vec3(player.getX(), player.getEyeY(), player.getZ());
+                  double yawRad = yaw * (Math.PI / 180.0);
+                  double pitchRad = pitch * (Math.PI / 180.0);
+
+                  double vx = -Math.sin(yawRad) * Math.cos(pitchRad) * 1.5;
+                  double vy = -Math.sin(pitchRad) * 1.5;
+                  double vz = Math.cos(yawRad) * Math.cos(pitchRad) * 1.5;
+                  Vec3 velocity = new Vec3(vx, vy, vz);
+
+                  for (int step = 0; step < 50; step++) {
+                      Vec3 nextPos = currentPos.add(velocity);
+                      BlockHitResult clip = mc.level.clip(new ClipContext(
+                              currentPos,
+                              nextPos,
+                              ClipContext.Block.COLLIDER,
+                              ClipContext.Fluid.NONE,
+                              player
+                      ));
+
+                      if (clip.getType() != HitResult.Type.MISS) {
+                          if (step < 4) {
+                              return false;
+                          }
+                          double impactDist = clip.getLocation().distanceTo(destination);
+                          return impactDist <= 2.6;
+                      }
+
+                      if (nextPos.distanceTo(destination) <= 1.85) {
+                          return true;
+                      }
+
+                      currentPos = nextPos;
+                      velocity = velocity.scale(0.99).subtract(0.0, 0.03, 0.0);
+                  }
+                  return false;
+              }
+
+              private EndCrystal findEndCrystalNearTarget(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  if (mc.level == null) {
+                      return null;
+                  }
+                  AABB searchBox = target.getBoundingBox().inflate(4.5);
+                  List<EndCrystal> crystals = mc.level.getEntitiesOfClass(EndCrystal.class, searchBox, Entity::isAlive);
+                  for (EndCrystal crystal : crystals) {
+                      if (player.distanceTo(crystal) <= 4.5f) {
+                          return crystal;
+                      }
+                  }
+                  return null;
+              }
+
+              private void detonateEndCrystal(Minecraft mc, LocalPlayer player, EndCrystal crystal) {
+                  if (mc.gameMode == null) {
+                      return;
+                  }
+                  Vec3 aim = new Vec3(crystal.getX(), crystal.getY() + 0.5, crystal.getZ());
+                  float[] rots = RotationUtil.getRotationsTo(player, aim);
+                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                      mc.gameMode.attack(player, crystal);
+                      player.swing(InteractionHand.MAIN_HAND);
+                  });
+              }
+
+              private BlockPos findExistingCrystalBase(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  if (mc.level == null) {
+                      return null;
+                  }
+                  Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
+                  if (activeObsidianBase != null && isValidCrystalBase(mc, player, activeObsidianBase)
+                          && targetPos.distanceTo(centerOfBlock(activeObsidianBase.above())) <= 4.2) {
+                      return activeObsidianBase;
+                  }
+
+                  BlockPos targetBlock = target.blockPosition();
+                  BlockPos bestPos = null;
+                  double bestScore = Double.MAX_VALUE;
+
+                  for (int dx = -2; dx <= 2; dx++) {
+                      for (int dy = -2; dy <= 1; dy++) {
+                          for (int dz = -2; dz <= 2; dz++) {
+                              BlockPos pos = targetBlock.offset(dx, dy, dz);
+                              if (isValidCrystalBase(mc, player, pos)) {
+                                  double distToTarget = targetPos.distanceToSqr(centerOfBlock(pos.above()));
+                                  if (distToTarget < bestScore) {
+                                      bestScore = distToTarget;
+                                      bestPos = pos;
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  activeObsidianBase = bestPos;
+                  return bestPos;
+              }
+
+              private BlockPos placeSingleSmartObsidianBase(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  if (mc.level == null || mc.gameMode == null) {
+                      return null;
+                  }
+                  int obsidianSlot = InventoryUtil.findHotbarSlot(player, Items.OBSIDIAN);
+                  if (obsidianSlot == -1) {
+                      return null;
+                  }
+
+                  Vec3 playerPos = new Vec3(player.getX(), player.getY(), player.getZ());
+                  BlockPos targetFeet = target.blockPosition();
+                  Direction[] horizontalDirs = new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
+                  for (Direction dir : horizontalDirs) {
+                      BlockPos candidate = targetFeet.relative(dir).below();
+                      BlockPos crystalSpace = candidate.above();
+                      if (playerPos.distanceTo(centerOfBlock(candidate)) <= 4.3
+                              && mc.level.getBlockState(candidate).canBeReplaced()
+                              && mc.level.getBlockState(crystalSpace).isAir()
+                              && mc.level.getEntitiesOfClass(Entity.class, boxForBlock(crystalSpace)).isEmpty()) {
+
+                          InventoryUtil.selectHotbarSlot(player, obsidianSlot);
+                          Vec3 hitVec = centerOfBlock(candidate);
+                          float[] rots = RotationUtil.getRotationsTo(player, hitVec);
+                          BlockHitResult placeHit = new BlockHitResult(hitVec, Direction.UP, candidate, false);
+
+                          RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                              mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, placeHit);
+                              player.swing(InteractionHand.MAIN_HAND);
+                          });
+
+                          activeObsidianBase = candidate;
+                          return candidate;
+                      }
+                  }
+                  return null;
+              }
+
+              private void placeEndCrystalOnBase(Minecraft mc, LocalPlayer player, BlockPos basePos) {
+                  if (mc.gameMode == null) {
+                      return;
+                  }
+                  int crystalSlot = InventoryUtil.findHotbarSlot(player, Items.END_CRYSTAL);
+                  if (crystalSlot == -1) {
+                      return;
+                  }
+
+                  InventoryUtil.selectHotbarSlot(player, crystalSlot);
+                  Vec3 topCenter = new Vec3(basePos.getX() + 0.5, basePos.getY() + 1.0, basePos.getZ() + 0.5);
+                  float[] rots = RotationUtil.getRotationsTo(player, topCenter);
+                  BlockHitResult hitResult = new BlockHitResult(topCenter, Direction.UP, basePos, false);
+
+                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                      mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult);
+                      player.swing(InteractionHand.MAIN_HAND);
+                  });
+              }
+
+              private boolean isValidCrystalBase(Minecraft mc, LocalPlayer player, BlockPos pos) {
+                  if (mc.level == null) {
+                      return false;
+                  }
+                  Vec3 playerPos = new Vec3(player.getX(), player.getY(), player.getZ());
+                  if (playerPos.distanceTo(centerOfBlock(pos)) > 4.4) {
+                      return false;
+                  }
+                  BlockState state = mc.level.getBlockState(pos);
+                  if (!state.is(Blocks.OBSIDIAN) && !state.is(Blocks.BEDROCK)) {
+                      return false;
+                  }
+                  BlockPos above = pos.above();
+                  if (!mc.level.getBlockState(above).isAir()) {
+                      return false;
+                  }
+                  return mc.level.getEntitiesOfClass(Entity.class, boxForBlock(above)).isEmpty();
+              }
+
+              private boolean isEntityInOrNearHole(Minecraft mc, LivingEntity entity) {
+                  if (mc.level == null) {
+                      return false;
+                  }
+                  BlockPos feet = entity.blockPosition();
+                  int solidNeighbors = 0;
+                  Direction[] dirs = new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
+                  for (Direction dir : dirs) {
+                      BlockState state = mc.level.getBlockState(feet.relative(dir));
+                      if (!state.isAir()) {
+                          solidNeighbors++;
+                      }
+                  }
+                  return solidNeighbors >= 3;
+              }
+
+              private boolean executeSafeHoleAnchorSequence(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  if (mc.level == null || mc.gameMode == null || actionCooldownTicks > 0) {
+                      return false;
+                  }
+                  int anchorSlot = InventoryUtil.findHotbarSlot(player, Items.RESPAWN_ANCHOR);
+                  int glowstoneSlot = InventoryUtil.findHotbarSlot(player, Items.GLOWSTONE);
+                  int obsidianSlot = InventoryUtil.findHotbarSlot(player, Items.OBSIDIAN);
+                  int swordSlot = InventoryUtil.findBestSwordHotbarSlot(player);
+
+                  if (anchorSlot == -1 || glowstoneSlot == -1) {
+                      return false;
+                  }
+
+                  BlockPos targetFeet = target.blockPosition();
+                  BlockPos anchorPos = findOrSelectAnchorSpot(mc, player, targetFeet);
+                  if (anchorPos == null) {
+                      return false;
+                  }
+
+                  Vec3 playerPos = new Vec3(player.getX(), player.getY(), player.getZ());
+                  if (obsidianSlot != -1) {
+                      BlockPos shieldPos = player.blockPosition().relative(player.getDirection());
+                      if (!shieldPos.equals(anchorPos)
+                              && mc.level.getBlockState(shieldPos).canBeReplaced()
+                              && playerPos.distanceTo(centerOfBlock(anchorPos)) < 2.6) {
+                          InventoryUtil.selectHotbarSlot(player, obsidianSlot);
+                          Vec3 shieldVec = centerOfBlock(shieldPos);
+                          float[] shieldRots = RotationUtil.getRotationsTo(player, shieldVec);
+                          BlockHitResult shieldHit = new BlockHitResult(shieldVec, Direction.UP, shieldPos, false);
+                          RotationUtil.executeWithSameTickRotation(player, shieldRots[0], shieldRots[1], () -> {
+                              mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, shieldHit);
+                              player.swing(InteractionHand.MAIN_HAND);
+                          });
+                      }
+                  }
+
+                  BlockState currentAnchorState = mc.level.getBlockState(anchorPos);
+                  Vec3 anchorVec = centerOfBlock(anchorPos);
+                  float[] anchorRots = RotationUtil.getRotationsTo(player, anchorVec);
+                  BlockHitResult anchorHit = new BlockHitResult(anchorVec, Direction.UP, anchorPos, false);
+
+                  if (!currentAnchorState.is(Blocks.RESPAWN_ANCHOR)) {
+                      InventoryUtil.selectHotbarSlot(player, anchorSlot);
+                      RotationUtil.executeWithSameTickRotation(player, anchorRots[0], anchorRots[1], () -> {
+                          mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, anchorHit);
+                          player.swing(InteractionHand.MAIN_HAND);
+                      });
+                      actionCooldownTicks = 1;
+                      return true;
+                  }
+
+                  int charges = currentAnchorState.getValue(RespawnAnchorBlock.CHARGE);
+                  if (charges == 0) {
+                      InventoryUtil.selectHotbarSlot(player, glowstoneSlot);
+                      RotationUtil.executeWithSameTickRotation(player, anchorRots[0], anchorRots[1], () -> {
+                          mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, anchorHit);
+                          player.swing(InteractionHand.MAIN_HAND);
+                      });
+                      actionCooldownTicks = 1;
+                      return true;
+                  }
+
+                  int detonateSlot = obsidianSlot != -1 ? obsidianSlot : (swordSlot != -1 ? swordSlot : anchorSlot);
+                  InventoryUtil.selectHotbarSlot(player, detonateSlot);
+                  RotationUtil.executeWithSameTickRotation(player, anchorRots[0], anchorRots[1], () -> {
+                      mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, anchorHit);
+                      player.swing(InteractionHand.MAIN_HAND);
+                  });
+                  actionCooldownTicks = 2;
+                  return true;
+              }
+
+              private BlockPos findOrSelectAnchorSpot(Minecraft mc, LocalPlayer player, BlockPos targetFeet) {
+                  if (mc.level == null) {
+                      return null;
+                  }
+                  Vec3 playerPos = new Vec3(player.getX(), player.getY(), player.getZ());
+                  BlockPos[] candidates = new BlockPos[]{
+                          targetFeet.above(2),
+                          targetFeet.north(),
+                          targetFeet.south(),
+                          targetFeet.east(),
+                          targetFeet.west()
+                  };
+                  for (BlockPos pos : candidates) {
+                      if (playerPos.distanceTo(centerOfBlock(pos)) <= 4.3
+                              && mc.level.getBlockState(pos).is(Blocks.RESPAWN_ANCHOR)) {
+                          return pos;
+                      }
+                  }
+                  for (BlockPos pos : candidates) {
+                      if (playerPos.distanceTo(centerOfBlock(pos)) <= 4.3
+                              && mc.level.getBlockState(pos).canBeReplaced()) {
+                          return pos;
+                      }
+                  }
+                  return null;
+              }
+
+              public boolean isEnabled() {
+                  return enabled;
+              }
+
+              public void setEnabled(boolean enabled) {
+                  this.enabled = enabled;
+                  if (!enabled) {
+                      MovementUtil.releaseMovementKeys(Minecraft.getInstance());
+                      swordHitPrimedForCrystal = false;
+                      activeObsidianBase = null;
+                  }
+              }
+
+              public boolean isTargetPlayers() {
+                  return targetPlayers;
+              }
+
+              public void setTargetPlayers(boolean targetPlayers) {
+                  this.targetPlayers = targetPlayers;
+              }
+
+              public boolean isTargetMobs() {
+                  return targetMobs;
+              }
+
+              public void setTargetMobs(boolean targetMobs) {
+                  this.targetMobs = targetMobs;
+              }
+
+              public boolean isSafePathAutoPearl() {
+                  return safePathAutoPearl;
+              }
+
+              public void setSafePathAutoPearl(boolean safePathAutoPearl) {
+                  this.safePathAutoPearl = safePathAutoPearl;
+              }
+
+              public boolean isSmartAutoObsidian() {
+                  return smartAutoObsidian;
+              }
+
+              public void setSmartAutoObsidian(boolean smartAutoObsidian) {
+                  this.smartAutoObsidian = smartAutoObsidian;
+              }
+
+              public boolean isSafeHoleAutoAnchor() {
+                  return safeHoleAutoAnchor;
+              }
+
+              public void setSafeHoleAutoAnchor(boolean safeHoleAutoAnchor) {
+                  this.safeHoleAutoAnchor = safeHoleAutoAnchor;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/module/AutoElytraMaceModule.java
+          package com.probot.module;
+
+          import com.probot.util.InventoryUtil;
+          import com.probot.util.MovementUtil;
+          import com.probot.util.RotationUtil;
+          import com.probot.util.TargetUtil;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.entity.EquipmentSlot;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.Items;
+          import net.minecraft.world.phys.Vec3;
+
+          public class AutoElytraMaceModule {
+              public enum Phase {
+                  GROUND,
+                  CLIMBING_HIGH,
+                  DIVING_SMASH
+              }
+
+              private boolean enabled = false;
+              private boolean maceTargetPlayers = true;
+              private boolean maceTargetMobs = false;
+
+              private Phase currentPhase = Phase.GROUND;
+              private int phaseTicks = 0;
+              private int rocketCooldownTicks = 0;
+              private boolean windChargeUsedThisCycle = false;
+
+              public void onTick(Minecraft mc) {
+                  if (rocketCooldownTicks > 0) {
+                      rocketCooldownTicks--;
+                  }
+
+                  if (!enabled) {
+                      return;
+                  }
+
+                  LocalPlayer player = mc.player;
+                  if (player == null || mc.level == null || mc.gameMode == null) {
+                      return;
+                  }
+
+                  LivingEntity target = TargetUtil.findTarget(mc, maceTargetPlayers, maceTargetMobs, true, 48.0);
+                  if (target == null) {
+                      ensureChestplateEquipped(mc, player);
+                      MovementUtil.releaseMovementKeys(mc);
+                      resetState();
+                      return;
+                  }
+
+                  RotationUtil.rotateBodyAndHeadToEntity(player, target);
+                  phaseTicks++;
+
+                  switch (currentPhase) {
+                      case GROUND -> handleGroundPhase(mc, player, target);
+                      case CLIMBING_HIGH -> handleClimbingHighPhase(mc, player, target);
+                      case DIVING_SMASH -> handleDivingSmashPhase(mc, player, target);
+                  }
+              }
+
+              private void handleGroundPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
+                  double horizontalDist = horizontalDistanceTo(player, target);
+                  if (horizontalDist > 12.0) {
+                      MovementUtil.moveTowardWorldPosition(mc, player, targetPos, 0.0f, true, player.horizontalCollision);
+                      return;
+                  }
+
+                  MovementUtil.moveTowardWorldPosition(mc, player, targetPos, 0.0f, true, true);
+
+                  int windChargeSlot = InventoryUtil.findHotbarSlot(player, Items.WIND_CHARGE);
+                  if (windChargeSlot != -1 && !windChargeUsedThisCycle) {
+                      int previousSlot = player.getInventory().getSelectedSlot();
+                      InventoryUtil.selectHotbarSlot(player, windChargeSlot);
+                      RotationUtil.executeWithSameTickRotation(player, player.getYRot(), 90.0f, () -> {
+                          mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                          player.swing(InteractionHand.MAIN_HAND);
+                      });
+                      InventoryUtil.selectHotbarSlot(player, previousSlot);
+                      windChargeUsedThisCycle = true;
+                  }
+
+                  if (!player.onGround() || phaseTicks >= 6) {
+                      transitionTo(Phase.CLIMBING_HIGH);
+                  }
+              }
+
+              private void handleClimbingHighPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  equipElytraInChestSlot(mc, player);
+
+                  Vec3 highApex = new Vec3(target.getX(), target.getY() + 20.0, target.getZ());
+                  boolean tapJumpToDeployWings = !player.isFallFlying() && !player.onGround() && (phaseTicks % 2 == 0);
+                  MovementUtil.moveTowardWorldPosition(mc, player, highApex, 0.0f, true, tapJumpToDeployWings);
+
+                  double altitudeAboveTarget = player.getY() - target.getY();
+                  if (altitudeAboveTarget < 16.0 && rocketCooldownTicks == 0) {
+                      int rocketSlot = InventoryUtil.findHotbarSlot(player, Items.FIREWORK_ROCKET);
+                      if (rocketSlot != -1 && player.isFallFlying()) {
+                          float[] apexRots = RotationUtil.getRotationsTo(player, highApex);
+                          float steepClimbPitch = Math.min(-76.0f, apexRots[1]);
+                          int prevSlot = player.getInventory().getSelectedSlot();
+                          InventoryUtil.selectHotbarSlot(player, rocketSlot);
+                          RotationUtil.executeWithSameTickRotation(player, apexRots[0], steepClimbPitch, () -> {
+                              mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                              player.swing(InteractionHand.MAIN_HAND);
+                          });
+                          InventoryUtil.selectHotbarSlot(player, prevSlot);
+                          rocketCooldownTicks = 14;
+                      } else {
+                          int spearOrTridentSlot = InventoryUtil.findSpearOrTridentHotbarSlot(player);
+                          if (spearOrTridentSlot != -1) {
+                              float[] apexRots = RotationUtil.getRotationsTo(player, highApex);
+                              InventoryUtil.selectHotbarSlot(player, spearOrTridentSlot);
+                              RotationUtil.executeWithSameTickRotation(player, apexRots[0], -75.0f, () -> {
+                                  mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                              });
+                              rocketCooldownTicks = 12;
+                          }
+                      }
+                  }
+
+                  boolean reachedPeakHeight = altitudeAboveTarget >= 15.0;
+                  boolean timedOutOrGrounded = (phaseTicks > 55) || (phaseTicks > 12 && player.onGround());
+
+                  if (reachedPeakHeight || timedOutOrGrounded) {
+                      ensureChestplateEquipped(mc, player);
+                      mc.options.keyJump.setDown(false);
+                      transitionTo(Phase.DIVING_SMASH);
+                  }
+              }
+
+              private void handleDivingSmashPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  ensureChestplateEquipped(mc, player);
+                  mc.options.keyJump.setDown(false);
+
+                  int maceSlot = InventoryUtil.findHotbarSlot(player, Items.MACE);
+                  if (maceSlot != -1) {
+                      InventoryUtil.selectHotbarSlot(player, maceSlot);
+                  }
+
+                  Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
+                  MovementUtil.moveTowardWorldPosition(mc, player, targetPos, 0.0f, true, false);
+
+                  double distToTarget = player.distanceTo(target);
+                  if (distToTarget <= 3.7 && player.fallDistance > 1.5) {
+                      Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ());
+                      float[] rots = RotationUtil.getRotationsTo(player, hitAim);
+                      RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                          mc.gameMode.attack(player, target);
+                          player.swing(InteractionHand.MAIN_HAND);
+                      });
+                      resetState();
+                      return;
+                  }
+
+                  if (player.onGround() && phaseTicks > 3) {
+                      resetState();
+                  }
+              }
+
+              private void equipElytraInChestSlot(Minecraft mc, LocalPlayer player) {
+                  ItemStack chestStack = player.getItemBySlot(EquipmentSlot.CHEST);
+                  if (chestStack.is(Items.ELYTRA)) {
+                      return;
+                  }
+                  int elytraMenuSlot = InventoryUtil.findInventoryMenuSlot(player, stack -> stack.is(Items.ELYTRA));
+                  if (elytraMenuSlot != -1) {
+                      InventoryUtil.swapInventorySlotWithContainerSlot(mc, player, elytraMenuSlot, InventoryUtil.CHEST_ARMOR_SLOT_ID);
+                  }
+              }
+
+              private void ensureChestplateEquipped(Minecraft mc, LocalPlayer player) {
+                  ItemStack chestStack = player.getItemBySlot(EquipmentSlot.CHEST);
+                  if (!chestStack.is(Items.ELYTRA)) {
+                      return;
+                  }
+                  int chestplateMenuSlot = InventoryUtil.findInventoryMenuSlot(player, InventoryUtil::isChestplateItem);
+                  if (chestplateMenuSlot != -1) {
+                      InventoryUtil.swapInventorySlotWithContainerSlot(mc, player, chestplateMenuSlot, InventoryUtil.CHEST_ARMOR_SLOT_ID);
+                  } else {
+                      int emptyMenuSlot = InventoryUtil.findInventoryMenuSlot(player, ItemStack::isEmpty);
+                      if (emptyMenuSlot != -1) {
+                          InventoryUtil.swapInventorySlotWithContainerSlot(mc, player, emptyMenuSlot, InventoryUtil.CHEST_ARMOR_SLOT_ID);
+                      }
+                  }
+              }
+
+              private double horizontalDistanceTo(LocalPlayer player, LivingEntity target) {
+                  double dx = player.getX() - target.getX();
+                  double dz = player.getZ() - target.getZ();
+                  return Math.sqrt(dx * dx + dz * dz);
+              }
+
+              private void transitionTo(Phase nextPhase) {
+                  this.currentPhase = nextPhase;
+                  this.phaseTicks = 0;
+              }
+
+              private void resetState() {
+                  this.currentPhase = Phase.GROUND;
+                  this.phaseTicks = 0;
+                  this.windChargeUsedThisCycle = false;
+              }
+
+              public Phase getCurrentPhase() {
+                  return currentPhase;
+              }
+
+              public boolean isEnabled() {
+                  return enabled;
+              }
+
+              public void setEnabled(boolean enabled) {
+                  this.enabled = enabled;
+                  Minecraft mc = Minecraft.getInstance();
+                  if (!enabled) {
+                      if (mc.player != null) {
+                          ensureChestplateEquipped(mc, mc.player);
+                      }
+                      MovementUtil.releaseMovementKeys(mc);
+                      resetState();
+                  }
+              }
+
+              public boolean isMaceTargetPlayers() {
+                  return maceTargetPlayers;
+              }
+
+              public void setMaceTargetPlayers(boolean maceTargetPlayers) {
+                  this.maceTargetPlayers = maceTargetPlayers;
+              }
+
+              public boolean isMaceTargetMobs() {
+                  return maceTargetMobs;
+              }
+
+              public void setMaceTargetMobs(boolean maceTargetMobs) {
+                  this.maceTargetMobs = maceTargetMobs;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/module/AutoTotemModule.java
+          package com.probot.module;
+
+          import com.probot.util.InventoryUtil;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.world.item.Items;
+
+          public class AutoTotemModule {
+              public enum SwapSpeed {
+                  SPEED_1MS("1ms", 1L),
+                  SPEED_1S("1s", 1000L),
+                  SPEED_2S("2s", 2000L);
+
+                  private final String label;
+                  private final long delayMillis;
+
+                  SwapSpeed(String label, long delayMillis) {
+                      this.label = label;
+                      this.delayMillis = delayMillis;
+                  }
+
+                  public String getLabel() {
+                      return label;
+                  }
+
+                  public long getDelayMillis() {
+                      return delayMillis;
+                  }
+
+                  public SwapSpeed next() {
+                      SwapSpeed[] values = values();
+                      return values[(this.ordinal() + 1) % values.length];
+                  }
+              }
+
+              private boolean enabled = true;
+              private SwapSpeed swapSpeed = SwapSpeed.SPEED_1MS;
+              private long missingTotemSinceMillis = -1L;
+
+              public void onTick(Minecraft mc) {
+                  if (!enabled) {
+                      missingTotemSinceMillis = -1L;
+                      return;
+                  }
+
+                  LocalPlayer player = mc.player;
+                  if (player == null || mc.gameMode == null) {
+                      return;
+                  }
+
+                  if (player.getOffhandItem().is(Items.TOTEM_OF_UNDYING)) {
+                      missingTotemSinceMillis = -1L;
+                      return;
+                  }
+
+                  int totemMenuSlot = InventoryUtil.findInventoryMenuSlot(player, stack -> stack.is(Items.TOTEM_OF_UNDYING));
+                  if (totemMenuSlot == -1) {
+                      missingTotemSinceMillis = -1L;
+                      return;
+                  }
+
+                  long now = System.currentTimeMillis();
+                  if (missingTotemSinceMillis < 0L) {
+                      missingTotemSinceMillis = now;
+                  }
+
+                  if (now - missingTotemSinceMillis >= swapSpeed.getDelayMillis()) {
+                      InventoryUtil.swapInventorySlotWithContainerSlot(mc, player, totemMenuSlot, InventoryUtil.OFFHAND_SLOT_ID);
+                      missingTotemSinceMillis = -1L;
+                  }
+              }
+
+              public boolean isEnabled() {
+                  return enabled;
+              }
+
+              public void setEnabled(boolean enabled) {
+                  this.enabled = enabled;
+                  if (!enabled) {
+                      missingTotemSinceMillis = -1L;
+                  }
+              }
+
+              public SwapSpeed getSwapSpeed() {
+                  return swapSpeed;
+              }
+
+              public void setSwapSpeed(SwapSpeed swapSpeed) {
+                  this.swapSpeed = swapSpeed;
+              }
+
+              public void cycleSwapSpeed() {
+                  this.swapSpeed = this.swapSpeed.next();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/gui/ClickGuiScreen.java
+          package com.probot.gui;
+
+          import com.probot.ProBotClient;
+          import com.probot.module.AutoCrystalModule;
+          import com.probot.module.AutoElytraMaceModule;
+          import com.probot.module.AutoSwordModule;
+          import com.probot.module.AutoTotemModule;
+          import com.probot.module.ModuleManager;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+
+          public class ClickGuiScreen extends Screen {
+              private static int selectedTab = 0;
+
+              private int panelX;
+              private int panelY;
+              private final int panelWidth = 430;
+              private final int panelHeight = 250;
+
+              public ClickGuiScreen(Component title) {
+                  super(title);
+              }
+
+              @Override
+              protected void init() {
+                  super.init();
+                  this.clearWidgets();
+
+                  this.panelX = (this.width - this.panelWidth) / 2;
+                  this.panelY = (this.height - this.panelHeight) / 2;
+
+                  ModuleManager mm = ProBotClient.getModuleManager();
+                  AutoSwordModule sword = mm.getAutoSwordModule();
+                  AutoCrystalModule crystal = mm.getAutoCrystalModule();
+                  AutoElytraMaceModule mace = mm.getAutoElytraMaceModule();
+                  AutoTotemModule totem = mm.getAutoTotemModule();
+
+                  int sidebarX = panelX + 12;
+                  int tabStartY = panelY + 42;
+                  int tabHeight = 24;
+                  int tabGap = 6;
+
+                  addModuleSidebarRow(sidebarX, tabStartY, 0, "Auto CPVP Sword", sword.isEnabled(), () -> sword.setEnabled(!sword.isEnabled()));
+                  addModuleSidebarRow(sidebarX, tabStartY + (tabHeight + tabGap), 1, "Auto Crystal PvP", crystal.isEnabled(), () -> crystal.setEnabled(!crystal.isEnabled()));
+                  addModuleSidebarRow(sidebarX, tabStartY + (tabHeight + tabGap) * 2, 2, "Auto Elytra Mace", mace.isEnabled(), () -> mace.setEnabled(!mace.isEnabled()));
+                  addModuleSidebarRow(sidebarX, tabStartY + (tabHeight + tabGap) * 3, 3, "Auto Totem", totem.isEnabled(), () -> totem.setEnabled(!totem.isEnabled()));
+
+                  int cfgX = panelX + 198;
+                  int cfgY = panelY + 62;
+                  int cfgWidth = 216;
+                  int rowStep = 28;
+
+                  if (selectedTab == 0) {
+                      addSettingButton(cfgX, cfgY, cfgWidth, "Target Nearest Only", sword.isTargetNearestOnly(), () -> sword.setTargetNearestOnly(!sword.isTargetNearestOnly()));
+                      addSettingButton(cfgX, cfgY + rowStep, cfgWidth, "Target Players", sword.isTargetPlayers(), () -> sword.setTargetPlayers(!sword.isTargetPlayers()));
+                      addSettingButton(cfgX, cfgY + rowStep * 2, cfgWidth, "Target Mobs", sword.isTargetMobs(), () -> sword.setTargetMobs(!sword.isTargetMobs()));
+                      addSettingButton(cfgX, cfgY + rowStep * 3, cfgWidth, "Auto Web (1 Web Only)", sword.isAutoWebSingle(), () -> sword.setAutoWebSingle(!sword.isAutoWebSingle()));
+                      addSettingButton(cfgX, cfgY + rowStep * 4, cfgWidth, "Low HP Web + Run + Gap", sword.isLowHpWebRunGap(), () -> sword.setLowHpWebRunGap(!sword.isLowHpWebRunGap()));
+                  } else if (selectedTab == 1) {
+                      addSettingButton(cfgX, cfgY, cfgWidth, "Target Players", crystal.isTargetPlayers(), () -> crystal.setTargetPlayers(!crystal.isTargetPlayers()));
+                      addSettingButton(cfgX, cfgY + rowStep, cfgWidth, "Target Mobs", crystal.isTargetMobs(), () -> crystal.setTargetMobs(!crystal.isTargetMobs()));
+                      addSettingButton(cfgX, cfgY + rowStep * 2, cfgWidth, "Safe Path Auto Pearl", crystal.isSafePathAutoPearl(), () -> crystal.setSafePathAutoPearl(!crystal.isSafePathAutoPearl()));
+                      addSettingButton(cfgX, cfgY + rowStep * 3, cfgWidth, "Smart Auto Obsidian", crystal.isSmartAutoObsidian(), () -> crystal.setSmartAutoObsidian(!crystal.isSmartAutoObsidian()));
+                      addSettingButton(cfgX, cfgY + rowStep * 4, cfgWidth, "Safe Hole Auto Anchor", crystal.isSafeHoleAutoAnchor(), () -> crystal.setSafeHoleAutoAnchor(!crystal.isSafeHoleAutoAnchor()));
+                  } else if (selectedTab == 2) {
+                      addSettingButton(cfgX, cfgY, cfgWidth, "Mace Target Players", mace.isMaceTargetPlayers(), () -> mace.setMaceTargetPlayers(!mace.isMaceTargetPlayers()));
+                      addSettingButton(cfgX, cfgY + rowStep, cfgWidth, "Mace Target Mobs", mace.isMaceTargetMobs(), () -> mace.setMaceTargetMobs(!mace.isMaceTargetMobs()));
+                  } else if (selectedTab == 3) {
+                      addSettingButton(cfgX, cfgY, cfgWidth, "Auto Totem", totem.isEnabled(), () -> totem.setEnabled(!totem.isEnabled()));
+                      this.addRenderableWidget(
+                              Button.builder(
+                                      Component.literal("Totem Swap Speed: " + totem.getSwapSpeed().getLabel()),
+                                      btn -> {
+                                          totem.cycleSwapSpeed();
+                                          this.init();
+                                      }
+                              ).bounds(cfgX, cfgY + rowStep, cfgWidth, 22).build()
+                      );
+                  }
+              }
+
+              private void addModuleSidebarRow(int x, int y, int tabIndex, String name, boolean moduleEnabled, Runnable onToggle) {
+                  String stateTag = moduleEnabled ? "[ON]" : "[OFF]";
+                  this.addRenderableWidget(
+                          Button.builder(
+                                  Component.literal(name + " " + stateTag),
+                                  btn -> {
+                                      onToggle.run();
+                                      this.init();
+                                  }
+                          ).bounds(x, y, 132, 22).build()
+                  );
+
+                  String cfgTag = (selectedTab == tabIndex) ? "> CFG <" : "CFG";
+                  this.addRenderableWidget(
+                          Button.builder(
+                                  Component.literal(cfgTag),
+                                  btn -> {
+                                      selectedTab = tabIndex;
+                                      this.init();
+                                  }
+                          ).bounds(x + 136, y, 40, 22).build()
+                  );
+              }
+
+              private void addSettingButton(int x, int y, int width, String settingName, boolean currentValue, Runnable onClick) {
+                  String statusText = currentValue ? "ON" : "OFF";
+                  this.addRenderableWidget(
+                          Button.builder(
+                                  Component.literal(settingName + ": " + statusText),
+                                  btn -> {
+                                      onClick.run();
+                                      this.init();
+                                  }
+                          ).bounds(x, y, width, 22).build()
+                  );
+              }
+
+              @Override
+              public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+                  graphics.fill(0, 0, this.width, this.height, 0x88080A10);
+
+                  graphics.fill(panelX - 2, panelY - 2, panelX + panelWidth + 2, panelY + panelHeight + 2, 0xFF00C8FF);
+                  graphics.fill(panelX, panelY, panelX + panelWidth, panelY + panelHeight, 0xF212151E);
+
+                  graphics.fill(panelX, panelY, panelX + panelWidth, panelY + 30, 0xFF1A2030);
+                  graphics.drawCenteredString(this.font, Component.literal("PROBOT 1.21.11 PVP CLIENT  |  ANTI-CHEAT SAFE"), panelX + panelWidth / 2, panelY + 11, 0xFF00E5FF);
+
+                  graphics.fill(panelX + 190, panelY + 34, panelX + 192, panelY + panelHeight - 10, 0xFF283246);
+
+                  String activeTitle = switch (selectedTab) {
+                      case 0 -> "CFG: AUTO CPVP SWORD";
+                      case 1 -> "CFG: AUTO CRYSTAL PVP";
+                      case 2 -> "CFG: AUTO ELYTRA MACE (" + ProBotClient.getModuleManager().getAutoElytraMaceModule().getCurrentPhase().name() + ")";
+                      default -> "CFG: AUTO TOTEM";
+                  };
+                  graphics.drawString(this.font, Component.literal(activeTitle), panelX + 200, panelY + 42, 0xFFFFFFFF);
+
+                  String footerText = "Silent Same-Tick Rotations  |  Legit Keys  |  Press C / Right Shift / ESC";
+                  graphics.drawCenteredString(this.font, Component.literal(footerText), panelX + panelWidth / 2, panelY + panelHeight - 16, 0xFF8CA0B8);
+
+                  super.render(graphics, mouseX, mouseY, partialTick);
+              }
+
+              @Override
+              public boolean isPauseScreen() {
+                  return false;
+              }
+          }
+          EOF
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -44,12 +1742,12 @@ jobs:
           gradle-version: '8.12.1'
 
       - name: Build Fabric Mod
-        run: gradle build --no-daemon --stacktrace
+        run: gradle build --no-daemon
 
       - name: Package Built JAR Inside ZIP
         run: |
           mkdir -p dist
-          find build/libs -maxdepth 1 -type f -name "probot-*.jar" ! -name "*-sources.jar" ! -name "*-dev.jar" -exec cp {} dist/ \;
+          find build/libs -maxdepth 1 -type f -name "*.jar" ! -name "*-sources.jar" ! -name "*-dev.jar" -exec cp {} dist/ \;
           cd dist
           zip -r probot-1.21.11-bundle.zip *.jar
 
