@@ -15,6 +15,23 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Auto-Organize Source Paths
+        run: |
+          mkdir -p src/main/resources
+          find . -name "fabric.mod.json" ! -path "./src/main/resources/fabric.mod.json" -exec mv {} src/main/resources/fabric.mod.json \;
+          find . -name "probot.mixins.json" ! -path "./src/main/resources/probot.mixins.json" -exec mv {} src/main/resources/probot.mixins.json \;
+          for f in $(find . -name "*.java"); do
+            pkg=$(grep -E "^package " "$f" | head -n 1 | sed -E 's/package ([^;]+);/\1/' | tr -d '\r' | tr '.' '/')
+            if [ -n "$pkg" ]; then
+              target_dir="src/main/java/$pkg"
+              mkdir -p "$target_dir"
+              target_file="$target_dir/$(basename "$f")"
+              if [ "$(realpath "$f")" != "$(realpath "$target_file")" ]; then
+                mv "$f" "$target_file"
+              fi
+            fi
+          done
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -27,7 +44,7 @@ jobs:
           gradle-version: '8.12.1'
 
       - name: Build Fabric Mod
-        run: gradle build --no-daemon
+        run: gradle build --no-daemon --stacktrace
 
       - name: Package Built JAR Inside ZIP
         run: |
