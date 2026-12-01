@@ -115,7 +115,7 @@ jobs:
                       }
                   }
 
-                  if (mc.player != null && mc.level != null && mc.gameMode != null) {
+                  if (mc.player != null && mc.level != null && mc.gameMode != null && mc.screen == null) {
                       MODULE_MANAGER.onTick(mc);
                   }
               }
@@ -134,8 +134,8 @@ jobs:
 
           @Mixin(Minecraft.class)
           public class MinecraftClientMixin {
-              @Inject(method = "tick", at = @At("HEAD"))
-              private void onTickHead(CallbackInfo ci) {
+              @Inject(method = "tick", at = @At("TAIL"))
+              private void onTickTail(CallbackInfo ci) {
                   ProBotClient.onClientTick((Minecraft) (Object) this);
               }
           }
@@ -170,19 +170,21 @@ jobs:
               }
 
               public static void rotateBodyAndHeadOnly(LocalPlayer player, Vec3 targetPos) {
-                  float[] rots = getRotationsTo(player, targetPos);
-                  player.yBodyRot = rots[0];
-                  player.yHeadRot = rots[0];
               }
 
               public static void rotateBodyAndHeadToEntity(LocalPlayer player, Entity target) {
-                  Vec3 aimPoint = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.65, target.getZ());
-                  rotateBodyAndHeadOnly(player, aimPoint);
               }
 
               public static void executeWithSameTickRotation(LocalPlayer player, float targetYaw, float targetPitch, Runnable action) {
                   float originalYaw = player.getYRot();
                   float originalPitch = player.getXRot();
+                  float originalHeadYaw = player.yHeadRot;
+                  float originalHeadYawO = player.yHeadRotO;
+                  float originalBodyYaw = player.yBodyRot;
+                  float originalBodyYawO = player.yBodyRotO;
+                  float originalYRotO = player.yRotO;
+                  float originalXRotO = player.xRotO;
+
                   try {
                       player.setYRot(targetYaw);
                       player.setXRot(targetPitch);
@@ -192,6 +194,12 @@ jobs:
                   } finally {
                       player.setYRot(originalYaw);
                       player.setXRot(originalPitch);
+                      player.yHeadRot = originalHeadYaw;
+                      player.yHeadRotO = originalHeadYawO;
+                      player.yBodyRot = originalBodyYaw;
+                      player.yBodyRotO = originalBodyYawO;
+                      player.yRotO = originalYRotO;
+                      player.xRotO = originalXRotO;
                   }
               }
           }
@@ -205,6 +213,7 @@ jobs:
           import net.minecraft.core.BlockPos;
           import net.minecraft.core.Direction;
           import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.level.block.Blocks;
           import net.minecraft.world.level.block.state.BlockState;
           import net.minecraft.world.phys.BlockHitResult;
           import net.minecraft.world.phys.Vec3;
@@ -259,6 +268,27 @@ jobs:
                   return true;
               }
 
+              public static boolean useBucketOnBlock(Minecraft mc, LocalPlayer player, int bucketSlot, BlockPos targetPos) {
+                  if (mc.level == null || mc.gameMode == null || bucketSlot < 0 || bucketSlot > 8) {
+                      return false;
+                  }
+                  int prevSlot = player.getInventory().getSelectedSlot();
+                  InventoryUtil.selectHotbarSlot(player, bucketSlot);
+
+                  Vec3 hitVec = new Vec3(targetPos.getX() + 0.5, targetPos.getY() + 0.2, targetPos.getZ() + 0.5);
+                  float[] rots = RotationUtil.getRotationsTo(player, hitVec);
+                  BlockHitResult hitResult = new BlockHitResult(hitVec, Direction.UP, targetPos.below(), false);
+
+                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                      mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                      mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult);
+                      player.swing(InteractionHand.MAIN_HAND);
+                  });
+
+                  InventoryUtil.selectHotbarSlot(player, prevSlot);
+                  return true;
+              }
+
               private static Direction findClickNeighbor(Minecraft mc, BlockPos targetPos) {
                   if (mc.level == null) {
                       return null;
@@ -274,7 +304,7 @@ jobs:
                   for (Direction dir : order) {
                       BlockPos neighbor = targetPos.relative(dir);
                       BlockState state = mc.level.getBlockState(neighbor);
-                      if (!state.isAir() && !state.canBeReplaced()) {
+                      if (!state.isAir() && !state.canBeReplaced() && !state.is(Blocks.COBWEB)) {
                           return dir;
                       }
                   }
@@ -409,24 +439,128 @@ jobs:
 
           import net.minecraft.client.Minecraft;
           import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.util.Mth;
+          import net.minecraft.world.level.block.Blocks;
+          import net.minecraft.world.level.block.state.BlockState;
           import net.minecraft.world.phys.Vec3;
 
           public final class MovementUtil {
               private MovementUtil() {
               }
 
-              public static void moveTowardWorldPosition(Minecraft mc, LocalPlayer player, Vec3 targetPos, float strafeAmount, boolean sprint, boolean jump) {
+              public static void moveSmartToward(Minecraft mc, LocalPlayer player, Vec3 targetPos, float strafeAmount, boolean sprint, boolean wantJump) {
                   double dx = targetPos.x - player.getX();
                   double dz = targetPos.z - player.getZ();
-                  float desiredWorldYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
-                  applyRelativeDirectionalKeys(mc, player, desiredWorldYaw, 1.0f, strafeAmount, sprint, jump);
+                  float baseYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
+
+                  float chosenYaw = findSafeSteeringYaw(mc, player, baseYaw);
+                  boolean stepJumpNeeded = needsStepUpJump(mc, player, chosenYaw);
+
+                  applyRelativeDirectionalKeys(mc, player, chosenYaw, 1.0f, strafeAmount, sprint, wantJump || stepJumpNeeded);
+              }
+
+              public static void moveTowardWorldPosition(Minecraft mc, LocalPlayer player, Vec3 targetPos, float strafeAmount, boolean sprint, boolean jump) {
+                  moveSmartToward(mc, player, targetPos, strafeAmount, sprint, jump);
               }
 
               public static void moveAwayFromWorldPosition(Minecraft mc, LocalPlayer player, Vec3 threatPos, boolean sprint, boolean jump) {
                   double dx = player.getX() - threatPos.x;
                   double dz = player.getZ() - threatPos.z;
                   float awayWorldYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
-                  applyRelativeDirectionalKeys(mc, player, awayWorldYaw, 1.0f, 0.0f, sprint, jump);
+                  float safeAwayYaw = findSafeSteeringYaw(mc, player, awayWorldYaw);
+                  boolean stepJumpNeeded = needsStepUpJump(mc, player, safeAwayYaw);
+                  applyRelativeDirectionalKeys(mc, player, safeAwayYaw, 1.0f, 0.0f, sprint, jump || stepJumpNeeded);
+              }
+
+              private static float findSafeSteeringYaw(Minecraft mc, LocalPlayer player, float desiredYaw) {
+                  if (mc.level == null) {
+                      return desiredYaw;
+                  }
+                  float[] offsets = new float[]{0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f, 135.0f, -135.0f};
+                  for (float offset : offsets) {
+                      float candidateYaw = Mth.wrapDegrees(desiredYaw + offset);
+                      if (isDirectionSafeAndClear(mc, player, candidateYaw)) {
+                          return candidateYaw;
+                      }
+                  }
+                  return desiredYaw;
+              }
+
+              private static boolean isDirectionSafeAndClear(Minecraft mc, LocalPlayer player, float yaw) {
+                  if (mc.level == null) {
+                      return true;
+                  }
+                  double rad = yaw * (Math.PI / 180.0);
+                  double forwardX = -Math.sin(rad);
+                  double forwardZ = Math.cos(rad);
+
+                  for (double dist = 0.85; dist <= 1.85; dist += 0.9) {
+                      BlockPos checkFeet = BlockPos.containing(
+                              player.getX() + forwardX * dist,
+                              player.getY(),
+                              player.getZ() + forwardZ * dist
+                      );
+                      BlockPos checkHead = checkFeet.above();
+                      BlockPos checkAboveHead = checkFeet.above(2);
+                      BlockPos checkBelow = checkFeet.below();
+
+                      if (isCobwebOrHazard(mc, checkFeet) || isCobwebOrHazard(mc, checkHead) || isCobwebOrHazard(mc, checkBelow)) {
+                          return false;
+                      }
+
+                      boolean feetSolid = isSolidObstacle(mc, checkFeet);
+                      boolean headSolid = isSolidObstacle(mc, checkHead);
+                      boolean aboveHeadSolid = isSolidObstacle(mc, checkAboveHead);
+
+                      if (headSolid) {
+                          return false;
+                      }
+                      if (feetSolid && aboveHeadSolid) {
+                          return false;
+                      }
+                  }
+                  return true;
+              }
+
+              private static boolean needsStepUpJump(Minecraft mc, LocalPlayer player, float yaw) {
+                  if (mc.level == null || !player.onGround()) {
+                      return false;
+                  }
+                  double rad = yaw * (Math.PI / 180.0);
+                  double forwardX = -Math.sin(rad);
+                  double forwardZ = Math.cos(rad);
+
+                  BlockPos checkFeet = BlockPos.containing(
+                          player.getX() + forwardX * 0.95,
+                          player.getY(),
+                          player.getZ() + forwardZ * 0.95
+                  );
+                  BlockPos checkHead = checkFeet.above();
+                  BlockPos checkAboveHead = checkFeet.above(2);
+
+                  return isSolidObstacle(mc, checkFeet)
+                          && !isSolidObstacle(mc, checkHead)
+                          && !isSolidObstacle(mc, checkAboveHead);
+              }
+
+              private static boolean isCobwebOrHazard(Minecraft mc, BlockPos pos) {
+                  if (mc.level == null) {
+                      return false;
+                  }
+                  BlockState state = mc.level.getBlockState(pos);
+                  return state.is(Blocks.COBWEB) || state.is(Blocks.LAVA) || state.is(Blocks.FIRE) || state.is(Blocks.MAGMA_BLOCK);
+              }
+
+              private static boolean isSolidObstacle(Minecraft mc, BlockPos pos) {
+                  if (mc.level == null) {
+                      return false;
+                  }
+                  BlockState state = mc.level.getBlockState(pos);
+                  if (state.isAir() || state.is(Blocks.WATER) || state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS)) {
+                      return false;
+                  }
+                  return !state.canBeReplaced();
               }
 
               public static void applyRelativeDirectionalKeys(Minecraft mc, LocalPlayer player, float desiredWorldYaw, float forwardDrive, float strafeDrive, boolean sprint, boolean jump) {
@@ -437,10 +571,10 @@ jobs:
                   float localForward = forwardDrive * cos - strafeDrive * sin;
                   float localLeft = -forwardDrive * sin - strafeDrive * cos;
 
-                  boolean pressUp = localForward > 0.25f;
-                  boolean pressDown = localForward < -0.25f;
-                  boolean pressLeft = localLeft > 0.25f;
-                  boolean pressRight = localLeft < -0.25f;
+                  boolean pressUp = localForward > 0.22f;
+                  boolean pressDown = localForward < -0.22f;
+                  boolean pressLeft = localLeft > 0.22f;
+                  boolean pressRight = localLeft < -0.22f;
 
                   mc.options.keyUp.setDown(pressUp);
                   mc.options.keyDown.setDown(pressDown);
@@ -466,6 +600,7 @@ jobs:
 
           import net.minecraft.client.Minecraft;
           import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.world.entity.Entity;
           import net.minecraft.world.entity.LivingEntity;
           import net.minecraft.world.entity.Mob;
           import net.minecraft.world.entity.player.Player;
@@ -475,21 +610,40 @@ jobs:
           import java.util.List;
 
           public final class TargetUtil {
+              private static int lockedTargetId = -1;
+
               private TargetUtil() {
+              }
+
+              public static void clearLockedTarget() {
+                  lockedTargetId = -1;
               }
 
               public static LivingEntity findTarget(Minecraft mc, boolean targetPlayers, boolean targetMobs, boolean nearestOnly, double maxRange) {
                   if (mc.level == null || mc.player == null) {
+                      lockedTargetId = -1;
                       return null;
                   }
                   LocalPlayer self = mc.player;
                   double maxDistSqr = maxRange * maxRange;
-                  AABB searchBox = self.getBoundingBox().inflate(maxRange);
 
-                  Comparator<LivingEntity> comparator = nearestOnly
-                          ? Comparator.comparingDouble(self::distanceToSqr)
-                          : Comparator.comparingDouble((LivingEntity e) -> e.getHealth() + e.getAbsorptionAmount())
-                          .thenComparingDouble(self::distanceToSqr);
+                  LivingEntity manualAttacked = self.getLastHurtMob();
+                  if (manualAttacked != null && isValidTarget(self, manualAttacked, targetPlayers, targetMobs, maxDistSqr)) {
+                      lockedTargetId = manualAttacked.getId();
+                      return manualAttacked;
+                  }
+
+                  if (lockedTargetId != -1) {
+                      Entity existing = mc.level.getEntity(lockedTargetId);
+                      if (existing instanceof LivingEntity livingExisting
+                              && isValidTarget(self, livingExisting, targetPlayers, targetMobs, maxDistSqr)) {
+                          return livingExisting;
+                      }
+                      lockedTargetId = -1;
+                  }
+
+                  AABB searchBox = self.getBoundingBox().inflate(maxRange);
+                  Comparator<LivingEntity> comparator = Comparator.comparingDouble(self::distanceToSqr);
 
                   List<LivingEntity> entities = mc.level.getEntitiesOfClass(
                           LivingEntity.class,
@@ -497,7 +651,11 @@ jobs:
                           entity -> isValidTarget(self, entity, targetPlayers, targetMobs, maxDistSqr)
                   );
 
-                  return entities.stream().min(comparator).orElse(null);
+                  LivingEntity found = entities.stream().min(comparator).orElse(null);
+                  if (found != null) {
+                      lockedTargetId = found.getId();
+                  }
+                  return found;
               }
 
               private static boolean isValidTarget(LocalPlayer self, LivingEntity entity, boolean targetPlayers, boolean targetMobs, double maxDistSqr) {
@@ -596,6 +754,8 @@ jobs:
               private int webbedTargetEntityId = -1;
               private boolean retreatingAndGapping = false;
               private boolean holdingEatKey = false;
+              private BlockPos selfWaterPlacedPos = null;
+              private int waterPickupTimer = 0;
 
               public void onTick(Minecraft mc) {
                   if (!enabled) {
@@ -604,6 +764,10 @@ jobs:
 
                   LocalPlayer player = mc.player;
                   if (player == null || mc.level == null || mc.gameMode == null) {
+                      return;
+                  }
+
+                  if (handleSelfWebWaterEscape(mc, player)) {
                       return;
                   }
 
@@ -634,7 +798,6 @@ jobs:
                   }
 
                   stopEatingIfActive(mc);
-                  RotationUtil.rotateBodyAndHeadToEntity(player, target);
 
                   if (autoWebSingle && webbedTargetEntityId != target.getId()) {
                       if (tryPlaceSingleWebAtEnemyFeet(mc, player, target)) {
@@ -648,34 +811,26 @@ jobs:
                   }
 
                   strafeSwapTimer++;
-                  if (strafeSwapTimer >= 22 || player.hurtTime == 9) {
+                  if (strafeSwapTimer >= 20 || player.hurtTime == 9) {
                       strafeDirection = -strafeDirection;
                       strafeSwapTimer = 0;
                   }
 
                   double distance = player.distanceTo(target);
-                  float forwardComponent = distance > 3.15 ? 1.0f : (distance < 2.25 ? -0.6f : 0.25f);
-                  float strafeComponent = distance <= 5.0 ? strafeDirection * 0.9f : 0.0f;
-                  boolean shouldJumpForCrit = distance <= 3.6 && player.onGround();
+                  float strafeComponent = distance <= 4.6 ? strafeDirection * 0.75f : 0.0f;
+                  boolean shouldJumpForCrit = distance <= 3.5 && player.onGround();
 
-                  double dx = target.getX() - player.getX();
-                  double dz = target.getZ() - player.getZ();
-                  float desiredYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
+                  Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
+                  if (distance < 1.95) {
+                      MovementUtil.moveAwayFromWorldPosition(mc, player, targetPos, false, false);
+                  } else {
+                      MovementUtil.moveSmartToward(mc, player, targetPos, strafeComponent, true, shouldJumpForCrit);
+                  }
 
-                  MovementUtil.applyRelativeDirectionalKeys(
-                          mc,
-                          player,
-                          desiredYaw,
-                          forwardComponent,
-                          strafeComponent,
-                          true,
-                          shouldJumpForCrit || player.horizontalCollision
-                  );
-
-                  if (distance <= 3.25) {
+                  if (distance <= 3.35) {
                       float charge = player.getAttackStrengthScale(0.5f);
-                      boolean isFallingForCrit = !player.onGround() && player.fallDistance > 0.075 && player.getDeltaMovement().y < -0.05;
-                      if (charge >= 0.92f && (isFallingForCrit || (!shouldJumpForCrit && player.fallDistance <= 0.0))) {
+                      boolean isFallingForCrit = !player.onGround() && player.fallDistance > 0.06f && player.getDeltaMovement().y < -0.03;
+                      if (charge >= 0.90f && (isFallingForCrit || !shouldJumpForCrit || player.onGround())) {
                           Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.6, target.getZ());
                           float[] rots = RotationUtil.getRotationsTo(player, hitAim);
                           RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
@@ -686,6 +841,42 @@ jobs:
                   }
               }
 
+              private boolean handleSelfWebWaterEscape(Minecraft mc, LocalPlayer player) {
+                  if (mc.level == null) {
+                      return false;
+                  }
+
+                  if (selfWaterPlacedPos != null) {
+                      waterPickupTimer--;
+                      if (waterPickupTimer <= 0) {
+                          int emptyBucketSlot = InventoryUtil.findHotbarSlot(player, Items.BUCKET);
+                          if (emptyBucketSlot != -1 && mc.level.getBlockState(selfWaterPlacedPos).is(Blocks.WATER)) {
+                              BlockPlaceUtil.useBucketOnBlock(mc, player, emptyBucketSlot, selfWaterPlacedPos);
+                          }
+                          selfWaterPlacedPos = null;
+                      }
+                  }
+
+                  BlockPos feet = player.blockPosition();
+                  BlockPos head = feet.above();
+                  boolean inWeb = mc.level.getBlockState(feet).is(Blocks.COBWEB) || mc.level.getBlockState(head).is(Blocks.COBWEB);
+
+                  if (!inWeb) {
+                      return false;
+                  }
+
+                  int waterBucketSlot = InventoryUtil.findHotbarSlot(player, Items.WATER_BUCKET);
+                  if (waterBucketSlot != -1) {
+                      BlockPos targetWebPos = mc.level.getBlockState(feet).is(Blocks.COBWEB) ? feet : head;
+                      if (BlockPlaceUtil.useBucketOnBlock(mc, player, waterBucketSlot, targetWebPos)) {
+                          selfWaterPlacedPos = targetWebPos;
+                          waterPickupTimer = 5;
+                          return true;
+                      }
+                  }
+                  return false;
+              }
+
               private void handleLowHpWebRunAndGap(Minecraft mc, LocalPlayer player, LivingEntity target) {
                   if (webbedTargetEntityId != target.getId() && player.distanceTo(target) <= 4.3f) {
                       if (tryPlaceSingleWebAtEnemyFeet(mc, player, target)) {
@@ -694,7 +885,7 @@ jobs:
                   }
 
                   Vec3 threatPos = new Vec3(target.getX(), target.getY(), target.getZ());
-                  MovementUtil.moveAwayFromWorldPosition(mc, player, threatPos, true, player.horizontalCollision);
+                  MovementUtil.moveAwayFromWorldPosition(mc, player, threatPos, true, false);
 
                   int gapSlot = InventoryUtil.findGoldenAppleHotbarSlot(player);
                   if (gapSlot != -1) {
@@ -714,10 +905,14 @@ jobs:
                   if (mc.level == null || mc.gameMode == null) {
                       return false;
                   }
-                  if (player.distanceTo(target) > 4.35f) {
+                  double dist = player.distanceTo(target);
+                  if (dist > 4.35 || dist < 1.35) {
                       return false;
                   }
                   BlockPos feetPos = target.blockPosition();
+                  if (feetPos.equals(player.blockPosition())) {
+                      return false;
+                  }
                   if (mc.level.getBlockState(feetPos).is(Blocks.COBWEB)) {
                       return true;
                   }
@@ -747,6 +942,7 @@ jobs:
                       MovementUtil.releaseMovementKeys(mc);
                       retreatingAndGapping = false;
                       webbedTargetEntityId = -1;
+                      TargetUtil.clearLockedTarget();
                   }
               }
 
@@ -830,9 +1026,10 @@ jobs:
               private boolean safeHoleAutoAnchor = true;
 
               private int pearlCooldownTicks = 0;
-              private boolean swordHitPrimedForCrystal = false;
               private BlockPos activeObsidianBase = null;
               private int anchorTickDelay = 0;
+              private int strafeDir = 1;
+              private int strafeTicks = 0;
 
               public void onTick(Minecraft mc) {
                   if (pearlCooldownTicks > 0) {
@@ -854,47 +1051,45 @@ jobs:
                   LivingEntity target = TargetUtil.findTarget(mc, targetPlayers, targetMobs, true, 48.0);
                   if (target == null) {
                       MovementUtil.releaseMovementKeys(mc);
-                      swordHitPrimedForCrystal = false;
                       activeObsidianBase = null;
                       return;
                   }
 
-                  RotationUtil.rotateBodyAndHeadToEntity(player, target);
-
                   double dist = player.distanceTo(target);
                   Vec3 targetVec = new Vec3(target.getX(), target.getY(), target.getZ());
-                  MovementUtil.moveTowardWorldPosition(
-                          mc,
-                          player,
-                          targetVec,
-                          0.0f,
-                          true,
-                          player.horizontalCollision
-                  );
 
-                  if (safePathAutoPearl && dist > 7.5 && pearlCooldownTicks == 0) {
+                  strafeTicks++;
+                  if (strafeTicks >= 24) {
+                      strafeDir = -strafeDir;
+                      strafeTicks = 0;
+                  }
+
+                  if (dist > 3.35) {
+                      MovementUtil.moveSmartToward(mc, player, targetVec, 0.0f, true, false);
+                  } else if (dist < 2.15) {
+                      MovementUtil.moveAwayFromWorldPosition(mc, player, targetVec, false, false);
+                  } else {
+                      double dx = target.getX() - player.getX();
+                      double dz = target.getZ() - player.getZ();
+                      float yawToTarget = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
+                      MovementUtil.applyRelativeDirectionalKeys(mc, player, yawToTarget, 0.0f, strafeDir * 0.6f, false, false);
+                  }
+
+                  boolean targetInHole = isEntityInOrNearHole(mc, target);
+                  if (safePathAutoPearl && pearlCooldownTicks == 0 && (dist > 6.5 || (targetInHole && dist > 4.6))) {
                       if (tryThrowSafePathPearl(mc, player, target)) {
-                          pearlCooldownTicks = 22;
-                          return;
+                          pearlCooldownTicks = 18;
                       }
                   }
 
                   EndCrystal nearbyCrystal = findEndCrystalNearTarget(mc, player, target);
                   if (nearbyCrystal != null) {
                       detonateEndCrystal(mc, player, nearbyCrystal);
-                      swordHitPrimedForCrystal = false;
                   }
 
-                  if (safeHoleAutoAnchor && isEntityInOrNearHole(mc, target) && dist <= 4.6) {
-                      if (executeSafeHoleAnchorSequence(mc, player, target)) {
-                          return;
-                      }
-                  }
-
-                  boolean sameYLevel = Math.abs(player.getY() - target.getY()) <= 1.35;
-                  if (sameYLevel && dist <= 3.4 && !swordHitPrimedForCrystal) {
+                  if (dist <= 3.45 && player.getAttackStrengthScale(0.5f) >= 0.82f) {
                       int swordSlot = InventoryUtil.findBestSwordHotbarSlot(player);
-                      if (swordSlot != -1 && player.getAttackStrengthScale(0.5f) >= 0.85f) {
+                      if (swordSlot != -1) {
                           InventoryUtil.selectHotbarSlot(player, swordSlot);
                           Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.6, target.getZ());
                           float[] rots = RotationUtil.getRotationsTo(player, hitAim);
@@ -902,7 +1097,12 @@ jobs:
                               mc.gameMode.attack(player, target);
                               player.swing(InteractionHand.MAIN_HAND);
                           });
-                          swordHitPrimedForCrystal = true;
+                      }
+                  }
+
+                  if (safeHoleAutoAnchor && targetInHole && dist <= 4.6) {
+                      if (executeSafeHoleAnchorSequence(mc, player, target)) {
+                          return;
                       }
                   }
 
@@ -913,6 +1113,10 @@ jobs:
                       }
                       if (crystalBase != null) {
                           placeEndCrystalOnBase(mc, player, crystalBase);
+                          EndCrystal spawnedCrystal = findEndCrystalNearTarget(mc, player, target);
+                          if (spawnedCrystal != null) {
+                              detonateEndCrystal(mc, player, spawnedCrystal);
+                          }
                       }
                   }
               }
@@ -949,17 +1153,17 @@ jobs:
                       return false;
                   }
 
-                  Vec3 targetGoal = new Vec3(target.getX(), target.getY() + 0.5, target.getZ());
-                  float[] baseRots = RotationUtil.getRotationsTo(player, targetGoal);
+                  Vec3 targetHoleTop = new Vec3(target.getX(), target.getY() + 1.0, target.getZ());
+                  float[] baseRots = RotationUtil.getRotationsTo(player, targetHoleTop);
                   float baseYaw = baseRots[0];
 
-                  float[] candidatePitches = new float[]{-52.0f, -45.0f, -38.0f, -32.0f, -26.0f, -20.0f, -15.0f, -60.0f};
-                  float[] yawOffsets = new float[]{0.0f, -4.0f, 4.0f, -8.0f, 8.0f};
+                  float[] candidatePitches = new float[]{-28.0f, -35.0f, -22.0f, -42.0f, -16.0f, -48.0f, -10.0f, -55.0f, -62.0f};
+                  float[] yawOffsets = new float[]{0.0f, -3.5f, 3.5f, -7.0f, 7.0f};
 
                   for (float pitch : candidatePitches) {
                       for (float yawOffset : yawOffsets) {
                           float testYaw = Mth.wrapDegrees(baseYaw + yawOffset);
-                          if (simulateClearPearlArc(mc, player, testYaw, pitch, targetGoal)) {
+                          if (simulateClearPearlArc(mc, player, testYaw, pitch, targetHoleTop)) {
                               int prevSlot = player.getInventory().getSelectedSlot();
                               InventoryUtil.selectHotbarSlot(player, pearlSlot);
                               RotationUtil.executeWithSameTickRotation(player, testYaw, pitch, () -> {
@@ -987,7 +1191,9 @@ jobs:
                   double vz = Math.cos(yawRad) * Math.cos(pitchRad) * 1.5;
                   Vec3 velocity = new Vec3(vx, vy, vz);
 
-                  for (int step = 0; step < 50; step++) {
+                  double closestApproach = Double.MAX_VALUE;
+
+                  for (int step = 0; step < 65; step++) {
                       Vec3 nextPos = currentPos.add(velocity);
                       BlockHitResult clip = mc.level.clip(new ClipContext(
                               currentPos,
@@ -998,34 +1204,38 @@ jobs:
                       ));
 
                       if (clip.getType() != HitResult.Type.MISS) {
-                          if (step < 4) {
+                          if (step < 3) {
                               return false;
                           }
                           double impactDist = clip.getLocation().distanceTo(destination);
-                          return impactDist <= 2.6;
+                          return impactDist <= 3.6;
                       }
 
-                      if (nextPos.distanceTo(destination) <= 1.85) {
+                      double distToGoal = nextPos.distanceTo(destination);
+                      if (distToGoal < closestApproach) {
+                          closestApproach = distToGoal;
+                      }
+                      if (distToGoal <= 2.4) {
                           return true;
                       }
 
                       currentPos = nextPos;
                       velocity = velocity.scale(0.99).subtract(0.0, 0.03, 0.0);
                   }
-                  return false;
+                  return closestApproach <= 3.2;
               }
 
               private EndCrystal findEndCrystalNearTarget(Minecraft mc, LocalPlayer player, LivingEntity target) {
                   if (mc.level == null) {
                       return null;
                   }
-                  AABB searchBox = target.getBoundingBox().inflate(5.5);
+                  AABB searchBox = target.getBoundingBox().inflate(5.8);
                   List<EndCrystal> crystals = mc.level.getEntitiesOfClass(EndCrystal.class, searchBox, Entity::isAlive);
                   EndCrystal best = null;
                   double bestDist = Double.MAX_VALUE;
                   for (EndCrystal crystal : crystals) {
                       double d = player.distanceTo(crystal);
-                      if (d <= 4.6 && d < bestDist) {
+                      if (d <= 4.7 && d < bestDist) {
                           bestDist = d;
                           best = crystal;
                       }
@@ -1051,7 +1261,7 @@ jobs:
                   }
                   Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
                   if (activeObsidianBase != null && isValidCrystalBase(mc, player, activeObsidianBase)
-                          && targetPos.distanceTo(centerOfBlock(activeObsidianBase.above())) <= 4.5) {
+                          && targetPos.distanceTo(centerOfBlock(activeObsidianBase.above())) <= 4.6) {
                       return activeObsidianBase;
                   }
 
@@ -1065,7 +1275,7 @@ jobs:
                               BlockPos pos = targetBlock.offset(dx, dy, dz);
                               if (isValidCrystalBase(mc, player, pos)) {
                                   double distToTarget = targetPos.distanceTo(centerOfBlock(pos.above()));
-                                  if (distToTarget >= 0.7 && distToTarget <= 4.5 && distToTarget < bestScore) {
+                                  if (distToTarget >= 0.5 && distToTarget <= 4.6 && distToTarget < bestScore) {
                                       bestScore = distToTarget;
                                       bestPos = pos;
                                   }
@@ -1102,7 +1312,7 @@ jobs:
                               BlockPos candidate = targetFeet.offset(dx, dy, dz);
                               BlockPos crystalAir = candidate.above();
 
-                              if (eyePos.distanceTo(centerOfBlock(candidate)) > 4.4) {
+                              if (eyePos.distanceTo(centerOfBlock(candidate)) > 4.5) {
                                   continue;
                               }
                               if (!mc.level.getBlockState(crystalAir).isAir()) {
@@ -1117,12 +1327,12 @@ jobs:
                               if (!mc.level.getEntitiesOfClass(Entity.class, blockBox, Entity::isAlive).isEmpty()) {
                                   continue;
                               }
-                              if (!mc.level.getEntitiesOfClass(LivingEntity.class, cBox, Entity::isAlive).isEmpty()) {
+                              if (!mc.level.getEntitiesOfClass(Entity.class, cBox, e -> e.isAlive() && !(e instanceof EndCrystal)).isEmpty()) {
                                   continue;
                               }
 
                               double distToTarget = targetPos.distanceTo(centerOfBlock(crystalAir));
-                              if (distToTarget >= 0.85 && distToTarget <= 3.8 && distToTarget < bestScore) {
+                              if (distToTarget >= 0.7 && distToTarget <= 4.2 && distToTarget < bestScore) {
                                   bestScore = distToTarget;
                                   bestCandidate = candidate;
                               }
@@ -1174,7 +1384,7 @@ jobs:
                       return false;
                   }
                   Vec3 eyePos = new Vec3(player.getX(), player.getEyeY(), player.getZ());
-                  if (eyePos.distanceTo(centerOfBlock(pos)) > 4.5) {
+                  if (eyePos.distanceTo(centerOfBlock(pos)) > 4.6) {
                       return false;
                   }
                   BlockState state = mc.level.getBlockState(pos);
@@ -1185,7 +1395,7 @@ jobs:
                   if (!mc.level.getBlockState(above).isAir()) {
                       return false;
                   }
-                  return mc.level.getEntitiesOfClass(LivingEntity.class, crystalSpaceBox(pos), Entity::isAlive).isEmpty();
+                  return mc.level.getEntitiesOfClass(Entity.class, crystalSpaceBox(pos), e -> e.isAlive() && !(e instanceof EndCrystal)).isEmpty();
               }
 
               private boolean isEntityInOrNearHole(Minecraft mc, LivingEntity entity) {
@@ -1304,8 +1514,8 @@ jobs:
                   this.enabled = enabled;
                   if (!enabled) {
                       MovementUtil.releaseMovementKeys(Minecraft.getInstance());
-                      swordHitPrimedForCrystal = false;
                       activeObsidianBase = null;
+                      TargetUtil.clearLockedTarget();
                   }
               }
 
@@ -1360,6 +1570,7 @@ jobs:
           import com.probot.util.TargetUtil;
           import net.minecraft.client.Minecraft;
           import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
           import net.minecraft.world.InteractionHand;
           import net.minecraft.world.entity.EquipmentSlot;
           import net.minecraft.world.entity.LivingEntity;
@@ -1405,7 +1616,6 @@ jobs:
                       return;
                   }
 
-                  RotationUtil.rotateBodyAndHeadToEntity(player, target);
                   phaseTicks++;
 
                   switch (currentPhase) {
@@ -1418,12 +1628,14 @@ jobs:
               private void handleGroundPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
                   Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
                   double horizontalDist = horizontalDistanceTo(player, target);
-                  if (horizontalDist > 12.0) {
-                      MovementUtil.moveTowardWorldPosition(mc, player, targetPos, 0.0f, true, player.horizontalCollision);
+
+                  if (horizontalDist > 7.5) {
+                      MovementUtil.moveSmartToward(mc, player, targetPos, 0.0f, true, false);
                       return;
                   }
 
-                  MovementUtil.moveTowardWorldPosition(mc, player, targetPos, 0.0f, true, true);
+                  boolean pulseJump = (phaseTicks % 2 == 1);
+                  MovementUtil.moveSmartToward(mc, player, targetPos, 0.0f, true, pulseJump);
 
                   int windChargeSlot = InventoryUtil.findHotbarSlot(player, Items.WIND_CHARGE);
                   if (windChargeSlot != -1 && !windChargeUsedThisCycle) {
@@ -1437,22 +1649,40 @@ jobs:
                       windChargeUsedThisCycle = true;
                   }
 
-                  if (!player.onGround() || phaseTicks >= 6) {
+                  if (!player.onGround() && (player.getDeltaMovement().y > 0.12 || phaseTicks >= 4)) {
+                      transitionTo(Phase.CLIMBING_HIGH);
+                  } else if (phaseTicks >= 14) {
                       transitionTo(Phase.CLIMBING_HIGH);
                   }
               }
 
               private void handleClimbingHighPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  boolean hasElytraAvailable = player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)
+                          || InventoryUtil.findInventoryMenuSlot(player, stack -> stack.is(Items.ELYTRA)) != -1;
+                  int rocketSlot = InventoryUtil.findHotbarSlot(player, Items.FIREWORK_ROCKET);
+
+                  if (! hasElytraAvailable || rocketSlot == -1) {
+                      Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
+                      MovementUtil.moveSmartToward(mc, player, targetPos, 0.0f, true, false);
+                      if (player.getDeltaMovement().y <= 0.05 || phaseTicks >= 8) {
+                          transitionTo(Phase.DIVING_SMASH);
+                      }
+                      return;
+                  }
+
                   equipElytraInChestSlot(mc, player);
 
                   Vec3 highApex = new Vec3(target.getX(), target.getY() + 20.0, target.getZ());
-                  boolean tapJumpToDeployWings = !player.isFallFlying() && !player.onGround() && (phaseTicks % 2 == 0);
-                  MovementUtil.moveTowardWorldPosition(mc, player, highApex, 0.0f, true, tapJumpToDeployWings);
+                  boolean tapJump = !player.isFallFlying() && !player.onGround() && (phaseTicks % 2 == 1);
+                  MovementUtil.moveSmartToward(mc, player, highApex, 0.0f, true, tapJump);
+
+                  if (!player.isFallFlying() && !player.onGround() && player.connection != null) {
+                      player.connection.send(new ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
+                  }
 
                   double altitudeAboveTarget = player.getY() - target.getY();
                   if (altitudeAboveTarget < 16.0 && rocketCooldownTicks == 0) {
-                      int rocketSlot = InventoryUtil.findHotbarSlot(player, Items.FIREWORK_ROCKET);
-                      if (rocketSlot != -1 && player.isFallFlying()) {
+                      if (player.isFallFlying()) {
                           float[] apexRots = RotationUtil.getRotationsTo(player, highApex);
                           float steepClimbPitch = Math.min(-76.0f, apexRots[1]);
                           int prevSlot = player.getInventory().getSelectedSlot();
@@ -1462,7 +1692,7 @@ jobs:
                               player.swing(InteractionHand.MAIN_HAND);
                           });
                           InventoryUtil.selectHotbarSlot(player, prevSlot);
-                          rocketCooldownTicks = 14;
+                          rocketCooldownTicks = 12;
                       } else {
                           int spearOrTridentSlot = InventoryUtil.findSpearOrTridentHotbarSlot(player);
                           if (spearOrTridentSlot != -1) {
@@ -1477,7 +1707,7 @@ jobs:
                   }
 
                   boolean reachedPeakHeight = altitudeAboveTarget >= 15.0;
-                  boolean timedOutOrGrounded = (phaseTicks > 55) || (phaseTicks > 12 && player.onGround());
+                  boolean timedOutOrGrounded = (phaseTicks > 48) || (phaseTicks > 10 && player.onGround());
 
                   if (reachedPeakHeight || timedOutOrGrounded) {
                       ensureChestplateEquipped(mc, player);
@@ -1493,13 +1723,18 @@ jobs:
                   int maceSlot = InventoryUtil.findHotbarSlot(player, Items.MACE);
                   if (maceSlot != -1) {
                       InventoryUtil.selectHotbarSlot(player, maceSlot);
+                  } else {
+                      int swordSlot = InventoryUtil.findBestSwordHotbarSlot(player);
+                      if (swordSlot != -1) {
+                          InventoryUtil.selectHotbarSlot(player, swordSlot);
+                      }
                   }
 
                   Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
-                  MovementUtil.moveTowardWorldPosition(mc, player, targetPos, 0.0f, true, false);
+                  MovementUtil.moveSmartToward(mc, player, targetPos, 0.0f, true, false);
 
                   double distToTarget = player.distanceTo(target);
-                  if (distToTarget <= 3.7 && player.fallDistance > 1.5) {
+                  if (distToTarget <= 4.1 && (player.fallDistance > 0.6f || !player.onGround())) {
                       Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ());
                       float[] rots = RotationUtil.getRotationsTo(player, hitAim);
                       RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
@@ -1510,7 +1745,15 @@ jobs:
                       return;
                   }
 
-                  if (player.onGround() && phaseTicks > 3) {
+                  if (player.onGround() && phaseTicks > 4) {
+                      if (distToTarget <= 3.5) {
+                          Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ());
+                          float[] rots = RotationUtil.getRotationsTo(player, hitAim);
+                          RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                              mc.gameMode.attack(player, target);
+                              player.swing(InteractionHand.MAIN_HAND);
+                          });
+                      }
                       resetState();
                   }
               }
@@ -1576,6 +1819,7 @@ jobs:
                       }
                       MovementUtil.releaseMovementKeys(mc);
                       resetState();
+                      TargetUtil.clearLockedTarget();
                   }
               }
 
@@ -1770,7 +2014,7 @@ jobs:
 
                   graphics.fill(panelX + 12, panelY + 9, panelX + 16, panelY + 25, 0xFF00E5FF);
                   graphics.drawString(this.font, Component.literal("PROBOT"), panelX + 22, panelY + 9, 0xFFFFFFFF);
-                  graphics.drawString(this.font, Component.literal("v2.0 PREMIUM SUITE"), panelX + 22, panelY + 19, 0xFF00E5FF);
+                  graphics.drawString(this.font, Component.literal("v2.5 ZERO-SHAKE EDITION"), panelX + 22, panelY + 19, 0xFF00E5FF);
 
                   ModuleManager mm = ProBotClient.getModuleManager();
                   Minecraft mc = Minecraft.getInstance();
@@ -1779,7 +2023,7 @@ jobs:
 
                   drawPillBadge(graphics, panelX + panelWidth - 196, panelY + 9, 64, 16, hpText, 0xFF162235, 0xFF10B981, 0xFF34D399);
                   drawPillBadge(graphics, panelX + panelWidth - 126, panelY + 9, 64, 16, activeText, 0xFF162235, 0xFF00E5FF, 0xFF7DD3FC);
-                  drawPillBadge(graphics, panelX + panelWidth - 56, panelY + 9, 44, 16, "SAFE", 0xFF1C1635, 0xFFA855F7, 0xFFD8B4FE);
+                  drawPillBadge(graphics, panelX + panelWidth - 56, panelY + 9, 44, 16, "LOCK", 0xFF1C1635, 0xFFA855F7, 0xFFD8B4FE);
 
                   int sidebarX = panelX + 10;
                   int sidebarY = panelY + 42;
@@ -1798,17 +2042,17 @@ jobs:
 
                   renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
                           sidebarX + 6, cardStartY, sidebarW - 12, 42, 0,
-                          "Auto CPVP Sword", "Criticals + 1 Web + Gap",
+                          "Auto CPVP Sword", "Anti-Web Water + Crit",
                           sword.isEnabled(), () -> sword.setEnabled(!sword.isEnabled()));
 
                   renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
                           sidebarX + 6, cardStartY + cardStep, sidebarW - 12, 42, 1,
-                          "Auto Crystal PvP", "Smart Obby + Safe Pearl",
+                          "Auto Crystal PvP", "SafeWalk + Hole Pearl",
                           crystal.isEnabled(), () -> crystal.setEnabled(!crystal.isEnabled()));
 
                   renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
                           sidebarX + 6, cardStartY + cardStep * 2, sidebarW - 12, 42, 2,
-                          "Auto Elytra Mace", "3-Phase Wind + Rocket",
+                          "Auto Elytra Mace", "Wind + Rocket + Smash",
                           mace.isEnabled(), () -> mace.setEnabled(!mace.isEnabled()));
 
                   renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
@@ -1931,7 +2175,7 @@ jobs:
 
                   if (selectedTab == 0) {
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
-                              "Target Nearest Only", "Prioritize closest entity in range",
+                              "Target Nearest (Lock First)", "Lock onto first target until eliminated",
                               sword.isTargetNearestOnly(), () -> sword.setTargetNearestOnly(!sword.isTargetNearestOnly()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep, rowW, rowH,
@@ -1943,7 +2187,7 @@ jobs:
                               sword.isTargetMobs(), () -> sword.setTargetMobs(!sword.isTargetMobs()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 3, rowW, rowH,
-                              "Auto Web (1 Web Only)", "Place a single cobweb at enemy feet",
+                              "Auto Web + Water Escape", "1 web on enemy & auto water if webbed",
                               sword.isAutoWebSingle(), () -> sword.setAutoWebSingle(!sword.isAutoWebSingle()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 4, rowW, rowH,
@@ -1952,7 +2196,7 @@ jobs:
 
                   } else if (selectedTab == 1) {
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
-                              "Target Players", "Engage players with Crystal & Sword combo",
+                              "Target Players (Lock First)", "Lock first target with Sword + Crystal",
                               crystal.isTargetPlayers(), () -> crystal.setTargetPlayers(!crystal.isTargetPlayers()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep, rowW, rowH,
@@ -1960,7 +2204,7 @@ jobs:
                               crystal.isTargetMobs(), () -> crystal.setTargetMobs(!crystal.isTargetMobs()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 2, rowW, rowH,
-                              "Safe Path Auto Pearl", "Raycast clear upward pearl arc to target",
+                              "Safe Path Auto Pearl", "TP into target hole when far away",
                               crystal.isSafePathAutoPearl(), () -> crystal.setSafePathAutoPearl(!crystal.isSafePathAutoPearl()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 3, rowW, rowH,
@@ -1973,7 +2217,7 @@ jobs:
 
                   } else if (selectedTab == 2) {
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
-                              "Mace Target Players", "Launch & dive-smash enemy players",
+                              "Mace Target Players", "Launch & dive-smash locked player",
                               mace.isMaceTargetPlayers(), () -> mace.setMaceTargetPlayers(!mace.isMaceTargetPlayers()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep, rowW, rowH,
@@ -1983,8 +2227,8 @@ jobs:
                       int infoY = rowY + rowStep * 2 + 4;
                       drawBorderedRect(graphics, rowX, infoY, rowW, 74, 0xFF101726, 0xFF1E293B);
                       graphics.drawString(this.font, Component.literal("3-PHASE HIGH ALTITUDE COMBO"), rowX + 10, infoY + 8, 0xFF00E5FF);
-                      graphics.drawString(this.font, Component.literal("1. GROUND: Jump + Wind Charge straight down"), rowX + 10, infoY + 24, 0xFF94A3B8);
-                      graphics.drawString(this.font, Component.literal("2. CLIMB: Equip Elytra + Rocket 15m+ above target"), rowX + 10, infoY + 38, 0xFF94A3B8);
+                      graphics.drawString(this.font, Component.literal("1. GROUND: SafeWalk to target + Wind Charge down"), rowX + 10, infoY + 24, 0xFF94A3B8);
+                      graphics.drawString(this.font, Component.literal("2. CLIMB: Equip Elytra + Rocket 15m+ (or Wind hop)"), rowX + 10, infoY + 38, 0xFF94A3B8);
                       graphics.drawString(this.font, Component.literal("3. SMASH: Unequip Elytra -> Chestplate + Mace hit"), rowX + 10, infoY + 52, 0xFF94A3B8);
 
                   } else if (selectedTab == 3) {
