@@ -30,7 +30,7 @@ jobs:
             "id": "probot",
             "version": "${version}",
             "name": "ProBot PvP",
-            "description": "Premium Anti-Cheat Safe Client-Side PvP Bot for Minecraft 1.21.11",
+            "description": "Premium Legit-Look Client-Side PvP Bot for Minecraft 1.21.11",
             "authors": [
               "ProBot"
             ],
@@ -71,6 +71,7 @@ jobs:
 
           import com.probot.gui.ClickGuiScreen;
           import com.probot.module.ModuleManager;
+          import com.probot.util.RotationUtil;
           import net.fabricmc.api.ClientModInitializer;
           import net.minecraft.client.Minecraft;
           import net.minecraft.network.chat.Component;
@@ -116,6 +117,7 @@ jobs:
                   }
 
                   if (mc.player != null && mc.level != null && mc.gameMode != null && mc.screen == null) {
+                      RotationUtil.onTick(mc.player);
                       MODULE_MANAGER.onTick(mc);
                   }
               }
@@ -134,8 +136,8 @@ jobs:
 
           @Mixin(Minecraft.class)
           public class MinecraftClientMixin {
-              @Inject(method = "tick", at = @At("TAIL"))
-              private void onTickTail(CallbackInfo ci) {
+              @Inject(method = "tick", at = @At("HEAD"))
+              private void onTickHead(CallbackInfo ci) {
                   ProBotClient.onClientTick((Minecraft) (Object) this);
               }
           }
@@ -150,7 +152,20 @@ jobs:
           import net.minecraft.world.phys.Vec3;
 
           public final class RotationUtil {
+              private static Vec3 priorityLookTarget = null;
+              private static int priorityLookTicks = 0;
+
               private RotationUtil() {
+              }
+
+              public static void onTick(LocalPlayer player) {
+                  if (priorityLookTicks > 0 && priorityLookTarget != null) {
+                      priorityLookTicks--;
+                      applySmoothTurn(player, priorityLookTarget, 55.0f, 55.0f);
+                      if (priorityLookTicks == 0) {
+                          priorityLookTarget = null;
+                      }
+                  }
               }
 
               public static float[] getRotationsTo(LocalPlayer player, Vec3 targetPos) {
@@ -169,38 +184,64 @@ jobs:
                   return new float[]{Mth.wrapDegrees(yaw), Mth.clamp(pitch, -90.0f, 90.0f)};
               }
 
-              public static void rotateBodyAndHeadOnly(LocalPlayer player, Vec3 targetPos) {
-              }
-
-              public static void rotateBodyAndHeadToEntity(LocalPlayer player, Entity target) {
-              }
-
-              public static void executeWithSameTickRotation(LocalPlayer player, float targetYaw, float targetPitch, Runnable action) {
-                  float originalYaw = player.getYRot();
-                  float originalPitch = player.getXRot();
-                  float originalHeadYaw = player.yHeadRot;
-                  float originalHeadYawO = player.yHeadRotO;
-                  float originalBodyYaw = player.yBodyRot;
-                  float originalBodyYawO = player.yBodyRotO;
-                  float originalYRotO = player.yRotO;
-                  float originalXRotO = player.xRotO;
-
-                  try {
-                      player.setYRot(targetYaw);
-                      player.setXRot(targetPitch);
-                      player.yHeadRot = targetYaw;
-                      player.yBodyRot = targetYaw;
-                      action.run();
-                  } finally {
-                      player.setYRot(originalYaw);
-                      player.setXRot(originalPitch);
-                      player.yHeadRot = originalHeadYaw;
-                      player.yHeadRotO = originalHeadYawO;
-                      player.yBodyRot = originalBodyYaw;
-                      player.yBodyRotO = originalBodyYawO;
-                      player.yRotO = originalYRotO;
-                      player.xRotO = originalXRotO;
+              public static void smoothLookAtEntity(LocalPlayer player, Entity target, float yawSpeed, float pitchSpeed) {
+                  if (priorityLookTicks > 0) {
+                      return;
                   }
+                  Vec3 aimPoint = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.68, target.getZ());
+                  applySmoothTurn(player, aimPoint, yawSpeed, pitchSpeed);
+              }
+
+              public static void smoothLookAtPosition(LocalPlayer player, Vec3 targetPos, float yawSpeed, float pitchSpeed) {
+                  if (priorityLookTicks > 0) {
+                      return;
+                  }
+                  applySmoothTurn(player, targetPos, yawSpeed, pitchSpeed);
+              }
+
+              public static void lookAtBlockAndExecute(LocalPlayer player, Vec3 blockHitVec, Runnable action) {
+                  priorityLookTarget = blockHitVec;
+                  priorityLookTicks = 4;
+                  float[] rots = getRotationsTo(player, blockHitVec);
+                  applySmoothAngles(player, rots[0], rots[1], 75.0f, 75.0f);
+                  action.run();
+              }
+
+              public static void lookAtDirectionAndExecute(LocalPlayer player, float targetYaw, float targetPitch, int holdTicks, Runnable action) {
+                  double radYaw = targetYaw * (Math.PI / 180.0);
+                  double radPitch = targetPitch * (Math.PI / 180.0);
+                  double lx = player.getX() - Math.sin(radYaw) * Math.cos(radPitch) * 3.0;
+                  double ly = player.getEyeY() - Math.sin(radPitch) * 3.0;
+                  double lz = player.getZ() + Math.cos(radYaw) * Math.cos(radPitch) * 3.0;
+                  priorityLookTarget = new Vec3(lx, ly, lz);
+                  priorityLookTicks = holdTicks;
+
+                  applySmoothAngles(player, targetYaw, targetPitch, 85.0f, 85.0f);
+                  action.run();
+              }
+
+              private static void applySmoothTurn(LocalPlayer player, Vec3 targetPos, float maxYawStep, float maxPitchStep) {
+                  float[] desired = getRotationsTo(player, targetPos);
+                  applySmoothAngles(player, desired[0], desired[1], maxYawStep, maxPitchStep);
+              }
+
+              private static void applySmoothAngles(LocalPlayer player, float desiredYaw, float desiredPitch, float maxYawStep, float maxPitchStep) {
+                  float currentYaw = player.getYRot();
+                  float currentPitch = player.getXRot();
+
+                  float deltaYaw = Mth.wrapDegrees(desiredYaw - currentYaw);
+                  float deltaPitch = desiredPitch - currentPitch;
+
+                  float stepYaw = Mth.clamp(deltaYaw, -maxYawStep, maxYawStep);
+                  float stepPitch = Mth.clamp(deltaPitch, -maxPitchStep, maxPitchStep);
+
+                  float newYaw = currentYaw + stepYaw * 0.78f;
+                  float newPitch = Mth.clamp(currentPitch + stepPitch * 0.78f, -90.0f, 90.0f);
+
+                  player.setYRot(newYaw);
+                  player.setXRot(newPitch);
+                  player.yHeadRot = newYaw;
+                  player.yBodyRot = newYaw;
               }
           }
           EOF
@@ -253,18 +294,14 @@ jobs:
                           neighborPos.getZ() + 0.5 + clickFace.getStepZ() * 0.5
                   );
 
-                  int prevSlot = player.getInventory().getSelectedSlot();
                   InventoryUtil.selectHotbarSlot(player, hotbarSlot);
-
-                  float[] rots = RotationUtil.getRotationsTo(player, hitVec);
                   BlockHitResult hitResult = new BlockHitResult(hitVec, clickFace, neighborPos, false);
 
-                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                  RotationUtil.lookAtBlockAndExecute(player, hitVec, () -> {
                       mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult);
                       player.swing(InteractionHand.MAIN_HAND);
                   });
 
-                  InventoryUtil.selectHotbarSlot(player, prevSlot);
                   return true;
               }
 
@@ -272,20 +309,17 @@ jobs:
                   if (mc.level == null || mc.gameMode == null || bucketSlot < 0 || bucketSlot > 8) {
                       return false;
                   }
-                  int prevSlot = player.getInventory().getSelectedSlot();
                   InventoryUtil.selectHotbarSlot(player, bucketSlot);
 
                   Vec3 hitVec = new Vec3(targetPos.getX() + 0.5, targetPos.getY() + 0.2, targetPos.getZ() + 0.5);
-                  float[] rots = RotationUtil.getRotationsTo(player, hitVec);
                   BlockHitResult hitResult = new BlockHitResult(hitVec, Direction.UP, targetPos.below(), false);
 
-                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                  RotationUtil.lookAtBlockAndExecute(player, hitVec, () -> {
                       mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                       mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult);
                       player.swing(InteractionHand.MAIN_HAND);
                   });
 
-                  InventoryUtil.selectHotbarSlot(player, prevSlot);
                   return true;
               }
 
@@ -452,10 +486,21 @@ jobs:
               public static void moveSmartToward(Minecraft mc, LocalPlayer player, Vec3 targetPos, float strafeAmount, boolean sprint, boolean wantJump) {
                   double dx = targetPos.x - player.getX();
                   double dz = targetPos.z - player.getZ();
+                  double horizDist = Math.sqrt(dx * dx + dz * dz);
                   float baseYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
 
                   float chosenYaw = findSafeSteeringYaw(mc, player, baseYaw);
                   boolean stepJumpNeeded = needsStepUpJump(mc, player, chosenYaw);
+
+                  if (horizDist > 4.2) {
+                      double rad = chosenYaw * (Math.PI / 180.0);
+                      Vec3 lookAhead = new Vec3(
+                              player.getX() - Math.sin(rad) * 4.0,
+                              player.getEyeY() - 0.15,
+                              player.getZ() + Math.cos(rad) * 4.0
+                      );
+                      RotationUtil.smoothLookAtPosition(player, lookAhead, 26.0f, 18.0f);
+                  }
 
                   applyRelativeDirectionalKeys(mc, player, chosenYaw, 1.0f, strafeAmount, sprint, wantJump || stepJumpNeeded);
               }
@@ -470,6 +515,15 @@ jobs:
                   float awayWorldYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
                   float safeAwayYaw = findSafeSteeringYaw(mc, player, awayWorldYaw);
                   boolean stepJumpNeeded = needsStepUpJump(mc, player, safeAwayYaw);
+
+                  double rad = safeAwayYaw * (Math.PI / 180.0);
+                  Vec3 escapeLook = new Vec3(
+                          player.getX() - Math.sin(rad) * 4.0,
+                          player.getEyeY(),
+                          player.getZ() + Math.cos(rad) * 4.0
+                  );
+                  RotationUtil.smoothLookAtPosition(player, escapeLook, 32.0f, 20.0f);
+
                   applyRelativeDirectionalKeys(mc, player, safeAwayYaw, 1.0f, 0.0f, sprint, jump || stepJumpNeeded);
               }
 
@@ -477,7 +531,7 @@ jobs:
                   if (mc.level == null) {
                       return desiredYaw;
                   }
-                  float[] offsets = new float[]{0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f, 135.0f, -135.0f};
+                  float[] offsets = new float[]{0.0f, 28.0f, -28.0f, 55.0f, -55.0f, 85.0f, -85.0f, 125.0f, -125.0f};
                   for (float offset : offsets) {
                       float candidateYaw = Mth.wrapDegrees(desiredYaw + offset);
                       if (isDirectionSafeAndClear(mc, player, candidateYaw)) {
@@ -799,9 +853,15 @@ jobs:
 
                   stopEatingIfActive(mc);
 
+                  double distance = player.distanceTo(target);
+                  if (distance <= 6.5) {
+                      RotationUtil.smoothLookAtEntity(player, target, 38.0f, 28.0f);
+                  }
+
                   if (autoWebSingle && webbedTargetEntityId != target.getId()) {
                       if (tryPlaceSingleWebAtEnemyFeet(mc, player, target)) {
                           webbedTargetEntityId = target.getId();
+                          return;
                       }
                   }
 
@@ -811,13 +871,12 @@ jobs:
                   }
 
                   strafeSwapTimer++;
-                  if (strafeSwapTimer >= 20 || player.hurtTime == 9) {
+                  if (strafeSwapTimer >= 18 || player.hurtTime == 9) {
                       strafeDirection = -strafeDirection;
                       strafeSwapTimer = 0;
                   }
 
-                  double distance = player.distanceTo(target);
-                  float strafeComponent = distance <= 4.6 ? strafeDirection * 0.75f : 0.0f;
+                  float strafeComponent = distance <= 4.6 ? strafeDirection * 0.8f : 0.0f;
                   boolean shouldJumpForCrit = distance <= 3.5 && player.onGround();
 
                   Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
@@ -831,12 +890,9 @@ jobs:
                       float charge = player.getAttackStrengthScale(0.5f);
                       boolean isFallingForCrit = !player.onGround() && player.fallDistance > 0.06f && player.getDeltaMovement().y < -0.03;
                       if (charge >= 0.90f && (isFallingForCrit || !shouldJumpForCrit || player.onGround())) {
-                          Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.6, target.getZ());
-                          float[] rots = RotationUtil.getRotationsTo(player, hitAim);
-                          RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
-                              mc.gameMode.attack(player, target);
-                              player.swing(InteractionHand.MAIN_HAND);
-                          });
+                          RotationUtil.smoothLookAtEntity(player, target, 65.0f, 55.0f);
+                          mc.gameMode.attack(player, target);
+                          player.swing(InteractionHand.MAIN_HAND);
                       }
                   }
               }
@@ -1058,8 +1114,12 @@ jobs:
                   double dist = player.distanceTo(target);
                   Vec3 targetVec = new Vec3(target.getX(), target.getY(), target.getZ());
 
+                  if (dist <= 6.0) {
+                      RotationUtil.smoothLookAtEntity(player, target, 36.0f, 28.0f);
+                  }
+
                   strafeTicks++;
-                  if (strafeTicks >= 24) {
+                  if (strafeTicks >= 22) {
                       strafeDir = -strafeDir;
                       strafeTicks = 0;
                   }
@@ -1072,13 +1132,14 @@ jobs:
                       double dx = target.getX() - player.getX();
                       double dz = target.getZ() - player.getZ();
                       float yawToTarget = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
-                      MovementUtil.applyRelativeDirectionalKeys(mc, player, yawToTarget, 0.0f, strafeDir * 0.6f, false, false);
+                      MovementUtil.applyRelativeDirectionalKeys(mc, player, yawToTarget, 0.0f, strafeDir * 0.65f, false, false);
                   }
 
                   boolean targetInHole = isEntityInOrNearHole(mc, target);
                   if (safePathAutoPearl && pearlCooldownTicks == 0 && (dist > 6.5 || (targetInHole && dist > 4.6))) {
                       if (tryThrowSafePathPearl(mc, player, target)) {
                           pearlCooldownTicks = 18;
+                          return;
                       }
                   }
 
@@ -1091,12 +1152,9 @@ jobs:
                       int swordSlot = InventoryUtil.findBestSwordHotbarSlot(player);
                       if (swordSlot != -1) {
                           InventoryUtil.selectHotbarSlot(player, swordSlot);
-                          Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.6, target.getZ());
-                          float[] rots = RotationUtil.getRotationsTo(player, hitAim);
-                          RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
-                              mc.gameMode.attack(player, target);
-                              player.swing(InteractionHand.MAIN_HAND);
-                          });
+                          RotationUtil.smoothLookAtEntity(player, target, 65.0f, 55.0f);
+                          mc.gameMode.attack(player, target);
+                          player.swing(InteractionHand.MAIN_HAND);
                       }
                   }
 
@@ -1164,13 +1222,11 @@ jobs:
                       for (float yawOffset : yawOffsets) {
                           float testYaw = Mth.wrapDegrees(baseYaw + yawOffset);
                           if (simulateClearPearlArc(mc, player, testYaw, pitch, targetHoleTop)) {
-                              int prevSlot = player.getInventory().getSelectedSlot();
                               InventoryUtil.selectHotbarSlot(player, pearlSlot);
-                              RotationUtil.executeWithSameTickRotation(player, testYaw, pitch, () -> {
+                              RotationUtil.lookAtDirectionAndExecute(player, testYaw, pitch, 5, () -> {
                                   mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                                   player.swing(InteractionHand.MAIN_HAND);
                               });
-                              InventoryUtil.selectHotbarSlot(player, prevSlot);
                               return true;
                           }
                       }
@@ -1248,8 +1304,7 @@ jobs:
                       return;
                   }
                   Vec3 aim = new Vec3(crystal.getX(), crystal.getY() + 0.4, crystal.getZ());
-                  float[] rots = RotationUtil.getRotationsTo(player, aim);
-                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                  RotationUtil.lookAtBlockAndExecute(player, aim, () -> {
                       mc.gameMode.attack(player, crystal);
                       player.swing(InteractionHand.MAIN_HAND);
                   });
@@ -1370,10 +1425,9 @@ jobs:
                   }
 
                   Vec3 topCenter = new Vec3(basePos.getX() + 0.5, basePos.getY() + 1.0, basePos.getZ() + 0.5);
-                  float[] rots = RotationUtil.getRotationsTo(player, topCenter);
                   BlockHitResult hitResult = new BlockHitResult(topCenter, Direction.UP, basePos, false);
 
-                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                  RotationUtil.lookAtBlockAndExecute(player, topCenter, () -> {
                       mc.gameMode.useItemOn(player, hand, hitResult);
                       player.swing(hand);
                   });
@@ -1451,13 +1505,12 @@ jobs:
                   }
 
                   Vec3 anchorVec = centerOfBlock(anchorPos);
-                  float[] anchorRots = RotationUtil.getRotationsTo(player, anchorVec);
                   BlockHitResult anchorHit = new BlockHitResult(anchorVec, Direction.UP, anchorPos, false);
 
                   int charges = currentAnchorState.getValue(RespawnAnchorBlock.CHARGE);
                   if (charges == 0) {
                       InventoryUtil.selectHotbarSlot(player, glowstoneSlot);
-                      RotationUtil.executeWithSameTickRotation(player, anchorRots[0], anchorRots[1], () -> {
+                      RotationUtil.lookAtBlockAndExecute(player, anchorVec, () -> {
                           mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, anchorHit);
                           player.swing(InteractionHand.MAIN_HAND);
                       });
@@ -1467,7 +1520,7 @@ jobs:
 
                   int detonateSlot = obsidianSlot != -1 ? obsidianSlot : (swordSlot != -1 ? swordSlot : anchorSlot);
                   InventoryUtil.selectHotbarSlot(player, detonateSlot);
-                  RotationUtil.executeWithSameTickRotation(player, anchorRots[0], anchorRots[1], () -> {
+                  RotationUtil.lookAtBlockAndExecute(player, anchorVec, () -> {
                       mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, anchorHit);
                       player.swing(InteractionHand.MAIN_HAND);
                   });
@@ -1585,9 +1638,30 @@ jobs:
                   DIVING_SMASH
               }
 
+              public enum MaceMode {
+                  WIND_MACE("WindCharge + Mace"),
+                  WIND_ELYTRA_MACE("Wind + Elytra Legit + Mace");
+
+                  private final String label;
+
+                  MaceMode(String label) {
+                      this.label = label;
+                  }
+
+                  public String getLabel() {
+                      return label;
+                  }
+
+                  public MaceMode next() {
+                      MaceMode[] vals = values();
+                      return vals[(this.ordinal() + 1) % vals.length];
+                  }
+              }
+
               private boolean enabled = false;
               private boolean maceTargetPlayers = true;
               private boolean maceTargetMobs = false;
+              private MaceMode maceMode = MaceMode.WIND_MACE;
 
               private Phase currentPhase = Phase.GROUND;
               private int phaseTicks = 0;
@@ -1626,10 +1700,13 @@ jobs:
               }
 
               private void handleGroundPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  ensureChestplateEquipped(mc, player);
+
                   Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
                   double horizontalDist = horizontalDistanceTo(player, target);
 
-                  if (horizontalDist > 7.5) {
+                  double launchRange = (maceMode == MaceMode.WIND_MACE) ? 5.5 : 8.5;
+                  if (horizontalDist > launchRange) {
                       MovementUtil.moveSmartToward(mc, player, targetPos, 0.0f, true, false);
                       return;
                   }
@@ -1639,34 +1716,41 @@ jobs:
 
                   int windChargeSlot = InventoryUtil.findHotbarSlot(player, Items.WIND_CHARGE);
                   if (windChargeSlot != -1 && !windChargeUsedThisCycle) {
-                      int previousSlot = player.getInventory().getSelectedSlot();
                       InventoryUtil.selectHotbarSlot(player, windChargeSlot);
-                      RotationUtil.executeWithSameTickRotation(player, player.getYRot(), 90.0f, () -> {
+                      RotationUtil.lookAtDirectionAndExecute(player, player.getYRot(), 88.0f, 3, () -> {
                           mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                           player.swing(InteractionHand.MAIN_HAND);
                       });
-                      InventoryUtil.selectHotbarSlot(player, previousSlot);
                       windChargeUsedThisCycle = true;
                   }
 
                   if (!player.onGround() && (player.getDeltaMovement().y > 0.12 || phaseTicks >= 4)) {
-                      transitionTo(Phase.CLIMBING_HIGH);
-                  } else if (phaseTicks >= 14) {
-                      transitionTo(Phase.CLIMBING_HIGH);
+                      if (maceMode == MaceMode.WIND_MACE) {
+                          transitionTo(Phase.DIVING_SMASH);
+                      } else {
+                          transitionTo(Phase.CLIMBING_HIGH);
+                      }
+                  } else if (phaseTicks >= 12) {
+                      if (maceMode == MaceMode.WIND_MACE) {
+                          transitionTo(Phase.DIVING_SMASH);
+                      } else {
+                          transitionTo(Phase.CLIMBING_HIGH);
+                      }
                   }
               }
 
               private void handleClimbingHighPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
+                  if (maceMode == MaceMode.WIND_MACE) {
+                      transitionTo(Phase.DIVING_SMASH);
+                      return;
+                  }
+
                   boolean hasElytraAvailable = player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)
                           || InventoryUtil.findInventoryMenuSlot(player, stack -> stack.is(Items.ELYTRA)) != -1;
                   int rocketSlot = InventoryUtil.findHotbarSlot(player, Items.FIREWORK_ROCKET);
 
-                  if (! hasElytraAvailable || rocketSlot == -1) {
-                      Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
-                      MovementUtil.moveSmartToward(mc, player, targetPos, 0.0f, true, false);
-                      if (player.getDeltaMovement().y <= 0.05 || phaseTicks >= 8) {
-                          transitionTo(Phase.DIVING_SMASH);
-                      }
+                  if (!hasElytraAvailable || rocketSlot == -1) {
+                      transitionTo(Phase.DIVING_SMASH);
                       return;
                   }
 
@@ -1684,21 +1768,19 @@ jobs:
                   if (altitudeAboveTarget < 16.0 && rocketCooldownTicks == 0) {
                       if (player.isFallFlying()) {
                           float[] apexRots = RotationUtil.getRotationsTo(player, highApex);
-                          float steepClimbPitch = Math.min(-76.0f, apexRots[1]);
-                          int prevSlot = player.getInventory().getSelectedSlot();
+                          float steepClimbPitch = Math.min(-75.0f, apexRots[1]);
                           InventoryUtil.selectHotbarSlot(player, rocketSlot);
-                          RotationUtil.executeWithSameTickRotation(player, apexRots[0], steepClimbPitch, () -> {
+                          RotationUtil.lookAtDirectionAndExecute(player, apexRots[0], steepClimbPitch, 4, () -> {
                               mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                               player.swing(InteractionHand.MAIN_HAND);
                           });
-                          InventoryUtil.selectHotbarSlot(player, prevSlot);
                           rocketCooldownTicks = 12;
                       } else {
                           int spearOrTridentSlot = InventoryUtil.findSpearOrTridentHotbarSlot(player);
                           if (spearOrTridentSlot != -1) {
                               float[] apexRots = RotationUtil.getRotationsTo(player, highApex);
                               InventoryUtil.selectHotbarSlot(player, spearOrTridentSlot);
-                              RotationUtil.executeWithSameTickRotation(player, apexRots[0], -75.0f, () -> {
+                              RotationUtil.lookAtDirectionAndExecute(player, apexRots[0], -75.0f, 4, () -> {
                                   mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                               });
                               rocketCooldownTicks = 12;
@@ -1730,29 +1812,27 @@ jobs:
                       }
                   }
 
+                  RotationUtil.smoothLookAtEntity(player, target, 48.0f, 45.0f);
+
                   Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
                   MovementUtil.moveSmartToward(mc, player, targetPos, 0.0f, true, false);
 
                   double distToTarget = player.distanceTo(target);
-                  if (distToTarget <= 4.1 && (player.fallDistance > 0.6f || !player.onGround())) {
-                      Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ());
-                      float[] rots = RotationUtil.getRotationsTo(player, hitAim);
-                      RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
-                          mc.gameMode.attack(player, target);
-                          player.swing(InteractionHand.MAIN_HAND);
-                      });
+                  boolean fallingDown = player.getDeltaMovement().y < -0.05 || player.fallDistance > 0.8f;
+
+                  if (distToTarget <= 3.9 && fallingDown) {
+                      RotationUtil.smoothLookAtEntity(player, target, 75.0f, 75.0f);
+                      mc.gameMode.attack(player, target);
+                      player.swing(InteractionHand.MAIN_HAND);
                       resetState();
                       return;
                   }
 
                   if (player.onGround() && phaseTicks > 4) {
-                      if (distToTarget <= 3.5) {
-                          Vec3 hitAim = new Vec3(target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ());
-                          float[] rots = RotationUtil.getRotationsTo(player, hitAim);
-                          RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
-                              mc.gameMode.attack(player, target);
-                              player.swing(InteractionHand.MAIN_HAND);
-                          });
+                      if (distToTarget <= 3.6) {
+                          RotationUtil.smoothLookAtEntity(player, target, 75.0f, 75.0f);
+                          mc.gameMode.attack(player, target);
+                          player.swing(InteractionHand.MAIN_HAND);
                       }
                       resetState();
                   }
@@ -1804,6 +1884,20 @@ jobs:
 
               public Phase getCurrentPhase() {
                   return currentPhase;
+              }
+
+              public MaceMode getMaceMode() {
+                  return maceMode;
+              }
+
+              public void setMaceMode(MaceMode maceMode) {
+                  this.maceMode = maceMode;
+                  resetState();
+              }
+
+              public void cycleMaceMode() {
+                  this.maceMode = this.maceMode.next();
+                  resetState();
               }
 
               public boolean isEnabled() {
@@ -2014,7 +2108,7 @@ jobs:
 
                   graphics.fill(panelX + 12, panelY + 9, panelX + 16, panelY + 25, 0xFF00E5FF);
                   graphics.drawString(this.font, Component.literal("PROBOT"), panelX + 22, panelY + 9, 0xFFFFFFFF);
-                  graphics.drawString(this.font, Component.literal("v2.5 ZERO-SHAKE EDITION"), panelX + 22, panelY + 19, 0xFF00E5FF);
+                  graphics.drawString(this.font, Component.literal("v3.0 HUMAN-LOOK EDITION"), panelX + 22, panelY + 19, 0xFF00E5FF);
 
                   ModuleManager mm = ProBotClient.getModuleManager();
                   Minecraft mc = Minecraft.getInstance();
@@ -2023,7 +2117,7 @@ jobs:
 
                   drawPillBadge(graphics, panelX + panelWidth - 196, panelY + 9, 64, 16, hpText, 0xFF162235, 0xFF10B981, 0xFF34D399);
                   drawPillBadge(graphics, panelX + panelWidth - 126, panelY + 9, 64, 16, activeText, 0xFF162235, 0xFF00E5FF, 0xFF7DD3FC);
-                  drawPillBadge(graphics, panelX + panelWidth - 56, panelY + 9, 44, 16, "LOCK", 0xFF1C1635, 0xFFA855F7, 0xFFD8B4FE);
+                  drawPillBadge(graphics, panelX + panelWidth - 56, panelY + 9, 44, 16, "LEGIT", 0xFF1C1635, 0xFFA855F7, 0xFFD8B4FE);
 
                   int sidebarX = panelX + 10;
                   int sidebarY = panelY + 42;
@@ -2052,7 +2146,7 @@ jobs:
 
                   renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
                           sidebarX + 6, cardStartY + cardStep * 2, sidebarW - 12, 42, 2,
-                          "Auto Elytra Mace", "Wind + Rocket + Smash",
+                          "Auto Elytra Mace", mace.getMaceMode().getLabel(),
                           mace.isEnabled(), () -> mace.setEnabled(!mace.isEnabled()));
 
                   renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
@@ -2151,7 +2245,7 @@ jobs:
                       moduleActive = crystal.isEnabled();
                       statusLabel = moduleActive ? "AGGRESSIVE" : "STANDBY";
                   } else if (selectedTab == 2) {
-                      headerTitle = "AUTO ELYTRA MACE SETTINGS";
+                      headerTitle = "AUTO MACE COMBO SETTINGS";
                       moduleActive = mace.isEnabled();
                       statusLabel = mace.getCurrentPhase().name();
                   } else {
@@ -2208,7 +2302,7 @@ jobs:
                               crystal.isSafePathAutoPearl(), () -> crystal.setSafePathAutoPearl(!crystal.isSafePathAutoPearl()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 3, rowW, rowH,
-                              "Smart Auto Obsidian", "Place 1 smart Obsidian base for crystals",
+                              "Smart Auto Obsidian", "Look & place 1 smart Obsidian base",
                               crystal.isSmartAutoObsidian(), () -> crystal.setSmartAutoObsidian(!crystal.isSmartAutoObsidian()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 4, rowW, rowH,
@@ -2224,12 +2318,36 @@ jobs:
                               "Mace Target Mobs", "Launch & dive-smash mobs",
                               mace.isMaceTargetMobs(), () -> mace.setMaceTargetMobs(!mace.isMaceTargetMobs()));
 
-                      int infoY = rowY + rowStep * 2 + 4;
-                      drawBorderedRect(graphics, rowX, infoY, rowW, 74, 0xFF101726, 0xFF1E293B);
-                      graphics.drawString(this.font, Component.literal("3-PHASE HIGH ALTITUDE COMBO"), rowX + 10, infoY + 8, 0xFF00E5FF);
-                      graphics.drawString(this.font, Component.literal("1. GROUND: SafeWalk to target + Wind Charge down"), rowX + 10, infoY + 24, 0xFF94A3B8);
-                      graphics.drawString(this.font, Component.literal("2. CLIMB: Equip Elytra + Rocket 15m+ (or Wind hop)"), rowX + 10, infoY + 38, 0xFF94A3B8);
-                      graphics.drawString(this.font, Component.literal("3. SMASH: Unequip Elytra -> Chestplate + Mace hit"), rowX + 10, infoY + 52, 0xFF94A3B8);
+                      int modeBoxY = rowY + rowStep * 2;
+                      drawBorderedRect(graphics, rowX, modeBoxY, rowW, 64, 0xFF12192A, 0xFF1E293B);
+                      graphics.drawString(this.font, Component.literal("MACE COMBO MODE (CLICK TO SELECT)"), rowX + 10, modeBoxY + 7, 0xFF00E5FF);
+
+                      int btnY1 = modeBoxY + 21;
+                      int btnY2 = modeBoxY + 41;
+                      int btnW = rowW - 20;
+                      int btnH = 17;
+
+                      boolean m1Active = mace.getMaceMode() == AutoElytraMaceModule.MaceMode.WIND_MACE;
+                      boolean m1Hover = isHovered(mouseX, mouseY, rowX + 10, btnY1, btnW, btnH);
+                      drawBorderedRect(graphics, rowX + 10, btnY1, btnW, btnH,
+                              m1Active ? 0xFF0284C7 : (m1Hover ? 0xFF1E293B : 0xFF0F172A),
+                              m1Active ? 0xFF00E5FF : 0xFF334155);
+                      graphics.drawCenteredString(this.font, Component.literal("Mode 1: WindCharge + Mace (Fast Smash)"),
+                              rowX + 10 + btnW / 2, btnY1 + 5, m1Active ? 0xFFFFFFFF : 0xFF94A3B8);
+
+                      boolean m2Active = mace.getMaceMode() == AutoElytraMaceModule.MaceMode.WIND_ELYTRA_MACE;
+                      boolean m2Hover = isHovered(mouseX, mouseY, rowX + 10, btnY2, btnW, btnH);
+                      drawBorderedRect(graphics, rowX + 10, btnY2, btnW, btnH,
+                              m2Active ? 0xFF0284C7 : (m2Hover ? 0xFF1E293B : 0xFF0F172A),
+                              m2Active ? 0xFF00E5FF : 0xFF334155);
+                      graphics.drawCenteredString(this.font, Component.literal("Mode 2: WindCharge + Elytra Legit + Mace"),
+                              rowX + 10 + btnW / 2, btnY2 + 5, m2Active ? 0xFFFFFFFF : 0xFF94A3B8);
+
+                      if (leftClicked && m1Hover) {
+                          mace.setMaceMode(AutoElytraMaceModule.MaceMode.WIND_MACE);
+                      } else if (leftClicked && m2Hover) {
+                          mace.setMaceMode(AutoElytraMaceModule.MaceMode.WIND_ELYTRA_MACE);
+                      }
 
                   } else if (selectedTab == 3) {
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
