@@ -121,6 +121,21 @@ public class AutoCrystalModule {
         }
     }
 
+    private static AABB boxForBlock(BlockPos pos) {
+        return new AABB(
+                pos.getX(),
+                pos.getY(),
+                pos.getZ(),
+                pos.getX() + 1.0,
+                pos.getY() + 1.0,
+                pos.getZ() + 1.0
+        );
+    }
+
+    private static Vec3 centerOfBlock(BlockPos pos) {
+        return new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+    }
+
     private boolean tryThrowSafePathPearl(Minecraft mc, LocalPlayer player, LivingEntity target) {
         int pearlSlot = InventoryUtil.findHotbarSlot(player, Items.ENDER_PEARL);
         if (pearlSlot == -1 || mc.level == null || mc.gameMode == null) {
@@ -157,8 +172,8 @@ public class AutoCrystalModule {
             return false;
         }
         Vec3 currentPos = player.getEyePosition();
-        float yawRad = yaw * Mth.DEG_TO_RAD;
-        float pitchRad = pitch * Mth.DEG_TO_RAD;
+        float yawRad = yaw * ((float) Math.PI / 180.0f);
+        float pitchRad = pitch * ((float) Math.PI / 180.0f);
 
         double vx = -Mth.sin(yawRad) * Mth.cos(pitchRad) * 1.5;
         double vy = -Mth.sin(pitchRad) * 1.5;
@@ -223,7 +238,7 @@ public class AutoCrystalModule {
             return null;
         }
         if (activeObsidianBase != null && isValidCrystalBase(mc, player, activeObsidianBase)
-                && target.position().distanceTo(Vec3.atCenterOf(activeObsidianBase.above())) <= 4.2) {
+                && target.position().distanceTo(centerOfBlock(activeObsidianBase.above())) <= 4.2) {
             return activeObsidianBase;
         }
 
@@ -236,7 +251,7 @@ public class AutoCrystalModule {
                 for (int dz = -2; dz <= 2; dz++) {
                     BlockPos pos = targetBlock.offset(dx, dy, dz);
                     if (isValidCrystalBase(mc, player, pos)) {
-                        double distToTarget = target.position().distanceToSqr(Vec3.atCenterOf(pos.above()));
+                        double distToTarget = target.position().distanceToSqr(centerOfBlock(pos.above()));
                         if (distToTarget < bestScore) {
                             bestScore = distToTarget;
                             bestPos = pos;
@@ -263,13 +278,13 @@ public class AutoCrystalModule {
         for (Direction dir : horizontalDirs) {
             BlockPos candidate = targetFeet.relative(dir).below();
             BlockPos crystalSpace = candidate.above();
-            if (player.position().distanceTo(Vec3.atCenterOf(candidate)) <= 4.3
+            if (player.position().distanceTo(centerOfBlock(candidate)) <= 4.3
                     && mc.level.getBlockState(candidate).canBeReplaced()
                     && mc.level.getBlockState(crystalSpace).isAir()
-                    && mc.level.getEntities( null, new AABB(crystalSpace)).isEmpty()) {
+                    && mc.level.getEntities((Entity) null, boxForBlock(crystalSpace)).isEmpty()) {
 
                 InventoryUtil.selectHotbarSlot(player, obsidianSlot);
-                Vec3 hitVec = Vec3.atCenterOf(candidate);
+                Vec3 hitVec = centerOfBlock(candidate);
                 float[] rots = RotationUtil.getRotationsTo(player, hitVec);
                 BlockHitResult placeHit = new BlockHitResult(hitVec, Direction.UP, candidate, false);
 
@@ -309,7 +324,7 @@ public class AutoCrystalModule {
         if (mc.level == null) {
             return false;
         }
-        if (player.position().distanceTo(Vec3.atCenterOf(pos)) > 4.4) {
+        if (player.position().distanceTo(centerOfBlock(pos)) > 4.4) {
             return false;
         }
         BlockState state = mc.level.getBlockState(pos);
@@ -320,7 +335,7 @@ public class AutoCrystalModule {
         if (!mc.level.getBlockState(above).isAir()) {
             return false;
         }
-        return mc.level.getEntities(null, new AABB(above)).isEmpty();
+        return mc.level.getEntities((Entity) null, boxForBlock(above)).isEmpty();
     }
 
     private boolean isEntityInOrNearHole(Minecraft mc, LivingEntity entity) {
@@ -362,9 +377,9 @@ public class AutoCrystalModule {
             BlockPos shieldPos = player.blockPosition().relative(player.getDirection());
             if (!shieldPos.equals(anchorPos)
                     && mc.level.getBlockState(shieldPos).canBeReplaced()
-                    && player.position().distanceTo(Vec3.atCenterOf(anchorPos)) < 2.6) {
+                    && player.position().distanceTo(centerOfBlock(anchorPos)) < 2.6) {
                 InventoryUtil.selectHotbarSlot(player, obsidianSlot);
-                Vec3 shieldVec = Vec3.atCenterOf(shieldPos);
+                Vec3 shieldVec = centerOfBlock(shieldPos);
                 float[] shieldRots = RotationUtil.getRotationsTo(player, shieldVec);
                 BlockHitResult shieldHit = new BlockHitResult(shieldVec, Direction.UP, shieldPos, false);
                 RotationUtil.executeWithSameTickRotation(player, shieldRots[0], shieldRots[1], () -> {
@@ -375,7 +390,7 @@ public class AutoCrystalModule {
         }
 
         BlockState currentAnchorState = mc.level.getBlockState(anchorPos);
-        Vec3 anchorVec = Vec3.atCenterOf(anchorPos);
+        Vec3 anchorVec = centerOfBlock(anchorPos);
         float[] anchorRots = RotationUtil.getRotationsTo(player, anchorVec);
         BlockHitResult anchorHit = new BlockHitResult(anchorVec, Direction.UP, anchorPos, false);
 
@@ -422,13 +437,13 @@ public class AutoCrystalModule {
                 targetFeet.west()
         };
         for (BlockPos pos : candidates) {
-            if (player.position().distanceTo(Vec3.atCenterOf(pos)) <= 4.3
+            if (player.position().distanceTo(centerOfBlock(pos)) <= 4.3
                     && mc.level.getBlockState(pos).is(Blocks.RESPAWN_ANCHOR)) {
                 return pos;
             }
         }
         for (BlockPos pos : candidates) {
-            if (player.position().distanceTo(Vec3.atCenterOf(pos)) <= 4.3
+            if (player.position().distanceTo(centerOfBlock(pos)) <= 4.3
                     && mc.level.getBlockState(pos).canBeReplaced()) {
                 return pos;
             }
@@ -488,4 +503,4 @@ public class AutoCrystalModule {
     public void setSafeHoleAutoAnchor(boolean safeHoleAutoAnchor) {
         this.safeHoleAutoAnchor = safeHoleAutoAnchor;
     }
-                                                }
+}
