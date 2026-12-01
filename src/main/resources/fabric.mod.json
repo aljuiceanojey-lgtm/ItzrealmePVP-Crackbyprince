@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "probot",
+  "version": "${version}",
+  "name": "ProBot PvP",
+  "description": "Legit Anti-Cheat Safe Client-Side PvP Bot for Minecraft 1.21.11",
+  "authors": [
+    "ProBot"
+  ],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.probot.ProBotClient"
+    ]
+  },
+  "mixins": [
+    "probot.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21"
+  }
+}
