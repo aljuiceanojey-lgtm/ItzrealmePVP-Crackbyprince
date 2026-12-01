@@ -30,7 +30,7 @@ jobs:
             "id": "probot",
             "version": "${version}",
             "name": "ProBot PvP",
-            "description": "Legit Anti-Cheat Safe Client-Side PvP Bot for Minecraft 1.21.11",
+            "description": "Premium Anti-Cheat Safe Client-Side PvP Bot for Minecraft 1.21.11",
             "authors": [
               "ProBot"
             ],
@@ -193,6 +193,92 @@ jobs:
                       player.setYRot(originalYaw);
                       player.setXRot(originalPitch);
                   }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/probot/util/BlockPlaceUtil.java
+          package com.probot.util;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.core.Direction;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.level.block.state.BlockState;
+          import net.minecraft.world.phys.BlockHitResult;
+          import net.minecraft.world.phys.Vec3;
+
+          public final class BlockPlaceUtil {
+              private BlockPlaceUtil() {
+              }
+
+              public static boolean canPlaceBlockAt(Minecraft mc, BlockPos targetPos) {
+                  if (mc.level == null) {
+                      return false;
+                  }
+                  if (!mc.level.getBlockState(targetPos).canBeReplaced()) {
+                      return false;
+                  }
+                  return findClickNeighbor(mc, targetPos) != null;
+              }
+
+              public static boolean placeBlockFromHotbar(Minecraft mc, LocalPlayer player, int hotbarSlot, BlockPos targetPos) {
+                  if (mc.level == null || mc.gameMode == null || hotbarSlot < 0 || hotbarSlot > 8) {
+                      return false;
+                  }
+                  if (!mc.level.getBlockState(targetPos).canBeReplaced()) {
+                      return false;
+                  }
+
+                  Direction supportDir = findClickNeighbor(mc, targetPos);
+                  if (supportDir == null) {
+                      return false;
+                  }
+
+                  BlockPos neighborPos = targetPos.relative(supportDir);
+                  Direction clickFace = supportDir.getOpposite();
+                  Vec3 hitVec = new Vec3(
+                          neighborPos.getX() + 0.5 + clickFace.getStepX() * 0.5,
+                          neighborPos.getY() + 0.5 + clickFace.getStepY() * 0.5,
+                          neighborPos.getZ() + 0.5 + clickFace.getStepZ() * 0.5
+                  );
+
+                  int prevSlot = player.getInventory().getSelectedSlot();
+                  InventoryUtil.selectHotbarSlot(player, hotbarSlot);
+
+                  float[] rots = RotationUtil.getRotationsTo(player, hitVec);
+                  BlockHitResult hitResult = new BlockHitResult(hitVec, clickFace, neighborPos, false);
+
+                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
+                      mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult);
+                      player.swing(InteractionHand.MAIN_HAND);
+                  });
+
+                  InventoryUtil.selectHotbarSlot(player, prevSlot);
+                  return true;
+              }
+
+              private static Direction findClickNeighbor(Minecraft mc, BlockPos targetPos) {
+                  if (mc.level == null) {
+                      return null;
+                  }
+                  Direction[] order = new Direction[]{
+                          Direction.DOWN,
+                          Direction.NORTH,
+                          Direction.SOUTH,
+                          Direction.EAST,
+                          Direction.WEST,
+                          Direction.UP
+                  };
+                  for (Direction dir : order) {
+                      BlockPos neighbor = targetPos.relative(dir);
+                      BlockState state = mc.level.getBlockState(neighbor);
+                      if (!state.isAir() && !state.canBeReplaced()) {
+                          return dir;
+                      }
+                  }
+                  return null;
               }
           }
           EOF
@@ -453,6 +539,15 @@ jobs:
                   autoElytraMaceModule.onTick(mc);
               }
 
+              public int countActiveModules() {
+                  int count = 0;
+                  if (autoSwordModule.isEnabled()) count++;
+                  if (autoCrystalModule.isEnabled()) count++;
+                  if (autoElytraMaceModule.isEnabled()) count++;
+                  if (autoTotemModule.isEnabled()) count++;
+                  return count;
+              }
+
               public AutoSwordModule getAutoSwordModule() {
                   return autoSwordModule;
               }
@@ -474,6 +569,7 @@ jobs:
           cat << 'EOF' > src/main/java/com/probot/module/AutoSwordModule.java
           package com.probot.module;
 
+          import com.probot.util.BlockPlaceUtil;
           import com.probot.util.InventoryUtil;
           import com.probot.util.MovementUtil;
           import com.probot.util.RotationUtil;
@@ -481,12 +577,10 @@ jobs:
           import net.minecraft.client.Minecraft;
           import net.minecraft.client.player.LocalPlayer;
           import net.minecraft.core.BlockPos;
-          import net.minecraft.core.Direction;
           import net.minecraft.world.InteractionHand;
           import net.minecraft.world.entity.LivingEntity;
           import net.minecraft.world.item.Items;
           import net.minecraft.world.level.block.Blocks;
-          import net.minecraft.world.phys.BlockHitResult;
           import net.minecraft.world.phys.Vec3;
 
           public class AutoSwordModule {
@@ -620,35 +714,18 @@ jobs:
                   if (mc.level == null || mc.gameMode == null) {
                       return false;
                   }
-                  if (player.distanceTo(target) > 4.25f) {
+                  if (player.distanceTo(target) > 4.35f) {
                       return false;
                   }
                   BlockPos feetPos = target.blockPosition();
                   if (mc.level.getBlockState(feetPos).is(Blocks.COBWEB)) {
                       return true;
                   }
-                  if (!mc.level.getBlockState(feetPos).canBeReplaced()) {
-                      return false;
-                  }
                   int webSlot = InventoryUtil.findHotbarSlot(player, Items.COBWEB);
                   if (webSlot == -1) {
                       return false;
                   }
-
-                  int previousSlot = player.getInventory().getSelectedSlot();
-                  InventoryUtil.selectHotbarSlot(player, webSlot);
-
-                  Vec3 hitVec = new Vec3(feetPos.getX() + 0.5, feetPos.getY() + 0.5, feetPos.getZ() + 0.5);
-                  float[] rots = RotationUtil.getRotationsTo(player, hitVec);
-                  BlockHitResult hitResult = new BlockHitResult(hitVec, Direction.UP, feetPos, false);
-
-                  RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
-                      mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult);
-                      player.swing(InteractionHand.MAIN_HAND);
-                  });
-
-                  InventoryUtil.selectHotbarSlot(player, previousSlot);
-                  return true;
+                  return BlockPlaceUtil.placeBlockFromHotbar(mc, player, webSlot, feetPos);
               }
 
               private void stopEatingIfActive(Minecraft mc) {
@@ -718,6 +795,7 @@ jobs:
           cat << 'EOF' > src/main/java/com/probot/module/AutoCrystalModule.java
           package com.probot.module;
 
+          import com.probot.util.BlockPlaceUtil;
           import com.probot.util.InventoryUtil;
           import com.probot.util.MovementUtil;
           import com.probot.util.RotationUtil;
@@ -754,14 +832,14 @@ jobs:
               private int pearlCooldownTicks = 0;
               private boolean swordHitPrimedForCrystal = false;
               private BlockPos activeObsidianBase = null;
-              private int actionCooldownTicks = 0;
+              private int anchorTickDelay = 0;
 
               public void onTick(Minecraft mc) {
                   if (pearlCooldownTicks > 0) {
                       pearlCooldownTicks--;
                   }
-                  if (actionCooldownTicks > 0) {
-                      actionCooldownTicks--;
+                  if (anchorTickDelay > 0) {
+                      anchorTickDelay--;
                   }
 
                   if (!enabled) {
@@ -796,7 +874,7 @@ jobs:
 
                   if (safePathAutoPearl && dist > 7.5 && pearlCooldownTicks == 0) {
                       if (tryThrowSafePathPearl(mc, player, target)) {
-                          pearlCooldownTicks = 25;
+                          pearlCooldownTicks = 22;
                           return;
                       }
                   }
@@ -805,17 +883,16 @@ jobs:
                   if (nearbyCrystal != null) {
                       detonateEndCrystal(mc, player, nearbyCrystal);
                       swordHitPrimedForCrystal = false;
-                      return;
                   }
 
-                  if (safeHoleAutoAnchor && isEntityInOrNearHole(mc, target) && dist <= 4.5) {
+                  if (safeHoleAutoAnchor && isEntityInOrNearHole(mc, target) && dist <= 4.6) {
                       if (executeSafeHoleAnchorSequence(mc, player, target)) {
                           return;
                       }
                   }
 
-                  boolean sameYLevel = Math.abs(player.getY() - target.getY()) <= 1.25;
-                  if (sameYLevel && dist <= 3.3 && !swordHitPrimedForCrystal) {
+                  boolean sameYLevel = Math.abs(player.getY() - target.getY()) <= 1.35;
+                  if (sameYLevel && dist <= 3.4 && !swordHitPrimedForCrystal) {
                       int swordSlot = InventoryUtil.findBestSwordHotbarSlot(player);
                       if (swordSlot != -1 && player.getAttackStrengthScale(0.5f) >= 0.85f) {
                           InventoryUtil.selectHotbarSlot(player, swordSlot);
@@ -826,11 +903,10 @@ jobs:
                               player.swing(InteractionHand.MAIN_HAND);
                           });
                           swordHitPrimedForCrystal = true;
-                          return;
                       }
                   }
 
-                  if (dist <= 4.8) {
+                  if (dist <= 5.2) {
                       BlockPos crystalBase = findExistingCrystalBase(mc, player, target);
                       if (crystalBase == null && smartAutoObsidian) {
                           crystalBase = placeSingleSmartObsidianBase(mc, player, target);
@@ -841,7 +917,18 @@ jobs:
                   }
               }
 
-              private static AABB boxForBlock(BlockPos pos) {
+              private static AABB crystalSpaceBox(BlockPos basePos) {
+                  return new AABB(
+                          basePos.getX(),
+                          basePos.getY() + 1.0,
+                          basePos.getZ(),
+                          basePos.getX() + 1.0,
+                          basePos.getY() + 3.0,
+                          basePos.getZ() + 1.0
+                  );
+              }
+
+              private static AABB singleBlockBox(BlockPos pos) {
                   return new AABB(
                           pos.getX(),
                           pos.getY(),
@@ -932,21 +1019,25 @@ jobs:
                   if (mc.level == null) {
                       return null;
                   }
-                  AABB searchBox = target.getBoundingBox().inflate(4.5);
+                  AABB searchBox = target.getBoundingBox().inflate(5.5);
                   List<EndCrystal> crystals = mc.level.getEntitiesOfClass(EndCrystal.class, searchBox, Entity::isAlive);
+                  EndCrystal best = null;
+                  double bestDist = Double.MAX_VALUE;
                   for (EndCrystal crystal : crystals) {
-                      if (player.distanceTo(crystal) <= 4.5f) {
-                          return crystal;
+                      double d = player.distanceTo(crystal);
+                      if (d <= 4.6 && d < bestDist) {
+                          bestDist = d;
+                          best = crystal;
                       }
                   }
-                  return null;
+                  return best;
               }
 
               private void detonateEndCrystal(Minecraft mc, LocalPlayer player, EndCrystal crystal) {
                   if (mc.gameMode == null) {
                       return;
                   }
-                  Vec3 aim = new Vec3(crystal.getX(), crystal.getY() + 0.5, crystal.getZ());
+                  Vec3 aim = new Vec3(crystal.getX(), crystal.getY() + 0.4, crystal.getZ());
                   float[] rots = RotationUtil.getRotationsTo(player, aim);
                   RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
                       mc.gameMode.attack(player, crystal);
@@ -960,7 +1051,7 @@ jobs:
                   }
                   Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
                   if (activeObsidianBase != null && isValidCrystalBase(mc, player, activeObsidianBase)
-                          && targetPos.distanceTo(centerOfBlock(activeObsidianBase.above())) <= 4.2) {
+                          && targetPos.distanceTo(centerOfBlock(activeObsidianBase.above())) <= 4.5) {
                       return activeObsidianBase;
                   }
 
@@ -968,13 +1059,13 @@ jobs:
                   BlockPos bestPos = null;
                   double bestScore = Double.MAX_VALUE;
 
-                  for (int dx = -2; dx <= 2; dx++) {
+                  for (int dx = -3; dx <= 3; dx++) {
                       for (int dy = -2; dy <= 1; dy++) {
-                          for (int dz = -2; dz <= 2; dz++) {
+                          for (int dz = -3; dz <= 3; dz++) {
                               BlockPos pos = targetBlock.offset(dx, dy, dz);
                               if (isValidCrystalBase(mc, player, pos)) {
-                                  double distToTarget = targetPos.distanceToSqr(centerOfBlock(pos.above()));
-                                  if (distToTarget < bestScore) {
+                                  double distToTarget = targetPos.distanceTo(centerOfBlock(pos.above()));
+                                  if (distToTarget >= 0.7 && distToTarget <= 4.5 && distToTarget < bestScore) {
                                       bestScore = distToTarget;
                                       bestPos = pos;
                                   }
@@ -995,51 +1086,86 @@ jobs:
                       return null;
                   }
 
-                  Vec3 playerPos = new Vec3(player.getX(), player.getY(), player.getZ());
+                  Vec3 eyePos = new Vec3(player.getX(), player.getEyeY(), player.getZ());
+                  Vec3 targetPos = new Vec3(target.getX(), target.getY(), target.getZ());
                   BlockPos targetFeet = target.blockPosition();
-                  Direction[] horizontalDirs = new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
-                  for (Direction dir : horizontalDirs) {
-                      BlockPos candidate = targetFeet.relative(dir).below();
-                      BlockPos crystalSpace = candidate.above();
-                      if (playerPos.distanceTo(centerOfBlock(candidate)) <= 4.3
-                              && mc.level.getBlockState(candidate).canBeReplaced()
-                              && mc.level.getBlockState(crystalSpace).isAir()
-                              && mc.level.getEntitiesOfClass(Entity.class, boxForBlock(crystalSpace)).isEmpty()) {
 
-                          InventoryUtil.selectHotbarSlot(player, obsidianSlot);
-                          Vec3 hitVec = centerOfBlock(candidate);
-                          float[] rots = RotationUtil.getRotationsTo(player, hitVec);
-                          BlockHitResult placeHit = new BlockHitResult(hitVec, Direction.UP, candidate, false);
+                  BlockPos bestCandidate = null;
+                  double bestScore = Double.MAX_VALUE;
 
-                          RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
-                              mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, placeHit);
-                              player.swing(InteractionHand.MAIN_HAND);
-                          });
+                  for (int dy = 0; dy >= -1; dy--) {
+                      for (int dx = -2; dx <= 2; dx++) {
+                          for (int dz = -2; dz <= 2; dz++) {
+                              if (dx == 0 && dz == 0) {
+                                  continue;
+                              }
+                              BlockPos candidate = targetFeet.offset(dx, dy, dz);
+                              BlockPos crystalAir = candidate.above();
 
-                          activeObsidianBase = candidate;
-                          return candidate;
+                              if (eyePos.distanceTo(centerOfBlock(candidate)) > 4.4) {
+                                  continue;
+                              }
+                              if (!mc.level.getBlockState(crystalAir).isAir()) {
+                                  continue;
+                              }
+                              if (!BlockPlaceUtil.canPlaceBlockAt(mc, candidate)) {
+                                  continue;
+                              }
+
+                              AABB blockBox = singleBlockBox(candidate);
+                              AABB cBox = crystalSpaceBox(candidate);
+                              if (!mc.level.getEntitiesOfClass(Entity.class, blockBox, Entity::isAlive).isEmpty()) {
+                                  continue;
+                              }
+                              if (!mc.level.getEntitiesOfClass(LivingEntity.class, cBox, Entity::isAlive).isEmpty()) {
+                                  continue;
+                              }
+
+                              double distToTarget = targetPos.distanceTo(centerOfBlock(crystalAir));
+                              if (distToTarget >= 0.85 && distToTarget <= 3.8 && distToTarget < bestScore) {
+                                  bestScore = distToTarget;
+                                  bestCandidate = candidate;
+                              }
+                          }
+                      }
+                  }
+
+                  if (bestCandidate != null) {
+                      if (BlockPlaceUtil.placeBlockFromHotbar(mc, player, obsidianSlot, bestCandidate)) {
+                          activeObsidianBase = bestCandidate;
+                          return bestCandidate;
                       }
                   }
                   return null;
               }
 
               private void placeEndCrystalOnBase(Minecraft mc, LocalPlayer player, BlockPos basePos) {
-                  if (mc.gameMode == null) {
-                      return;
-                  }
-                  int crystalSlot = InventoryUtil.findHotbarSlot(player, Items.END_CRYSTAL);
-                  if (crystalSlot == -1) {
+                  if (mc.gameMode == null || mc.level == null) {
                       return;
                   }
 
-                  InventoryUtil.selectHotbarSlot(player, crystalSlot);
+                  if (!mc.level.getEntitiesOfClass(EndCrystal.class, crystalSpaceBox(basePos), Entity::isAlive).isEmpty()) {
+                      return;
+                  }
+
+                  boolean offhandCrystal = player.getOffhandItem().is(Items.END_CRYSTAL);
+                  int crystalSlot = InventoryUtil.findHotbarSlot(player, Items.END_CRYSTAL);
+                  if (!offhandCrystal && crystalSlot == -1) {
+                      return;
+                  }
+
+                  InteractionHand hand = offhandCrystal ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+                  if (!offhandCrystal) {
+                      InventoryUtil.selectHotbarSlot(player, crystalSlot);
+                  }
+
                   Vec3 topCenter = new Vec3(basePos.getX() + 0.5, basePos.getY() + 1.0, basePos.getZ() + 0.5);
                   float[] rots = RotationUtil.getRotationsTo(player, topCenter);
                   BlockHitResult hitResult = new BlockHitResult(topCenter, Direction.UP, basePos, false);
 
                   RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
-                      mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult);
-                      player.swing(InteractionHand.MAIN_HAND);
+                      mc.gameMode.useItemOn(player, hand, hitResult);
+                      player.swing(hand);
                   });
               }
 
@@ -1047,8 +1173,8 @@ jobs:
                   if (mc.level == null) {
                       return false;
                   }
-                  Vec3 playerPos = new Vec3(player.getX(), player.getY(), player.getZ());
-                  if (playerPos.distanceTo(centerOfBlock(pos)) > 4.4) {
+                  Vec3 eyePos = new Vec3(player.getX(), player.getEyeY(), player.getZ());
+                  if (eyePos.distanceTo(centerOfBlock(pos)) > 4.5) {
                       return false;
                   }
                   BlockState state = mc.level.getBlockState(pos);
@@ -1059,7 +1185,7 @@ jobs:
                   if (!mc.level.getBlockState(above).isAir()) {
                       return false;
                   }
-                  return mc.level.getEntitiesOfClass(Entity.class, boxForBlock(above)).isEmpty();
+                  return mc.level.getEntitiesOfClass(LivingEntity.class, crystalSpaceBox(pos), Entity::isAlive).isEmpty();
               }
 
               private boolean isEntityInOrNearHole(Minecraft mc, LivingEntity entity) {
@@ -1079,7 +1205,7 @@ jobs:
               }
 
               private boolean executeSafeHoleAnchorSequence(Minecraft mc, LocalPlayer player, LivingEntity target) {
-                  if (mc.level == null || mc.gameMode == null || actionCooldownTicks > 0) {
+                  if (mc.level == null || mc.gameMode == null || anchorTickDelay > 0) {
                       return false;
                   }
                   int anchorSlot = InventoryUtil.findHotbarSlot(player, Items.RESPAWN_ANCHOR);
@@ -1100,34 +1226,23 @@ jobs:
                   Vec3 playerPos = new Vec3(player.getX(), player.getY(), player.getZ());
                   if (obsidianSlot != -1) {
                       BlockPos shieldPos = player.blockPosition().relative(player.getDirection());
-                      if (!shieldPos.equals(anchorPos)
-                              && mc.level.getBlockState(shieldPos).canBeReplaced()
-                              && playerPos.distanceTo(centerOfBlock(anchorPos)) < 2.6) {
-                          InventoryUtil.selectHotbarSlot(player, obsidianSlot);
-                          Vec3 shieldVec = centerOfBlock(shieldPos);
-                          float[] shieldRots = RotationUtil.getRotationsTo(player, shieldVec);
-                          BlockHitResult shieldHit = new BlockHitResult(shieldVec, Direction.UP, shieldPos, false);
-                          RotationUtil.executeWithSameTickRotation(player, shieldRots[0], shieldRots[1], () -> {
-                              mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, shieldHit);
-                              player.swing(InteractionHand.MAIN_HAND);
-                          });
+                      if (!shieldPos.equals(anchorPos) && playerPos.distanceTo(centerOfBlock(anchorPos)) < 2.8) {
+                          BlockPlaceUtil.placeBlockFromHotbar(mc, player, obsidianSlot, shieldPos);
                       }
                   }
 
                   BlockState currentAnchorState = mc.level.getBlockState(anchorPos);
+                  if (!currentAnchorState.is(Blocks.RESPAWN_ANCHOR)) {
+                      if (BlockPlaceUtil.placeBlockFromHotbar(mc, player, anchorSlot, anchorPos)) {
+                          anchorTickDelay = 1;
+                          return true;
+                      }
+                      return false;
+                  }
+
                   Vec3 anchorVec = centerOfBlock(anchorPos);
                   float[] anchorRots = RotationUtil.getRotationsTo(player, anchorVec);
                   BlockHitResult anchorHit = new BlockHitResult(anchorVec, Direction.UP, anchorPos, false);
-
-                  if (!currentAnchorState.is(Blocks.RESPAWN_ANCHOR)) {
-                      InventoryUtil.selectHotbarSlot(player, anchorSlot);
-                      RotationUtil.executeWithSameTickRotation(player, anchorRots[0], anchorRots[1], () -> {
-                          mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, anchorHit);
-                          player.swing(InteractionHand.MAIN_HAND);
-                      });
-                      actionCooldownTicks = 1;
-                      return true;
-                  }
 
                   int charges = currentAnchorState.getValue(RespawnAnchorBlock.CHARGE);
                   if (charges == 0) {
@@ -1136,7 +1251,7 @@ jobs:
                           mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, anchorHit);
                           player.swing(InteractionHand.MAIN_HAND);
                       });
-                      actionCooldownTicks = 1;
+                      anchorTickDelay = 1;
                       return true;
                   }
 
@@ -1146,7 +1261,7 @@ jobs:
                       mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, anchorHit);
                       player.swing(InteractionHand.MAIN_HAND);
                   });
-                  actionCooldownTicks = 2;
+                  anchorTickDelay = 2;
                   return true;
               }
 
@@ -1154,23 +1269,27 @@ jobs:
                   if (mc.level == null) {
                       return null;
                   }
-                  Vec3 playerPos = new Vec3(player.getX(), player.getY(), player.getZ());
+                  Vec3 eyePos = new Vec3(player.getX(), player.getEyeY(), player.getZ());
                   BlockPos[] candidates = new BlockPos[]{
                           targetFeet.above(2),
                           targetFeet.north(),
                           targetFeet.south(),
                           targetFeet.east(),
-                          targetFeet.west()
+                          targetFeet.west(),
+                          targetFeet.north().above(),
+                          targetFeet.south().above(),
+                          targetFeet.east().above(),
+                          targetFeet.west().above()
                   };
                   for (BlockPos pos : candidates) {
-                      if (playerPos.distanceTo(centerOfBlock(pos)) <= 4.3
+                      if (eyePos.distanceTo(centerOfBlock(pos)) <= 4.4
                               && mc.level.getBlockState(pos).is(Blocks.RESPAWN_ANCHOR)) {
                           return pos;
                       }
                   }
                   for (BlockPos pos : candidates) {
-                      if (playerPos.distanceTo(centerOfBlock(pos)) <= 4.3
-                              && mc.level.getBlockState(pos).canBeReplaced()) {
+                      if (eyePos.distanceTo(centerOfBlock(pos)) <= 4.4
+                              && BlockPlaceUtil.canPlaceBlockAt(mc, pos)) {
                           return pos;
                       }
                   }
@@ -1585,18 +1704,25 @@ jobs:
           import com.probot.module.AutoSwordModule;
           import com.probot.module.AutoTotemModule;
           import com.probot.module.ModuleManager;
+          import net.minecraft.client.Minecraft;
           import net.minecraft.client.gui.GuiGraphics;
-          import net.minecraft.client.gui.components.Button;
           import net.minecraft.client.gui.screens.Screen;
           import net.minecraft.network.chat.Component;
+          import org.lwjgl.glfw.GLFW;
 
           public class ClickGuiScreen extends Screen {
               private static int selectedTab = 0;
+              private static int windowOffsetX = 0;
+              private static int windowOffsetY = 0;
 
-              private int panelX;
-              private int panelY;
-              private final int panelWidth = 430;
-              private final int panelHeight = 250;
+              private final int panelWidth = 470;
+              private final int panelHeight = 282;
+
+              private boolean wasLeftDown = false;
+              private boolean wasRightDown = false;
+              private boolean draggingWindow = false;
+              private int dragStartMouseX = 0;
+              private int dragStartMouseY = 0;
 
               public ClickGuiScreen(Component title) {
                   super(title);
@@ -1605,122 +1731,348 @@ jobs:
               @Override
               protected void init() {
                   super.init();
-                  this.clearWidgets();
+              }
 
-                  this.panelX = (this.width - this.panelWidth) / 2;
-                  this.panelY = (this.height - this.panelHeight) / 2;
+              @Override
+              public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+                  long windowHandle = GLFW.glfwGetCurrentContext();
+                  boolean leftDown = windowHandle != 0L && GLFW.glfwGetMouseButton(windowHandle, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
+                  boolean rightDown = windowHandle != 0L && GLFW.glfwGetMouseButton(windowHandle, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
+
+                  boolean leftClicked = leftDown && !wasLeftDown;
+                  boolean rightClicked = rightDown && !wasRightDown;
+
+                  if (!leftDown) {
+                      draggingWindow = false;
+                  } else if (draggingWindow) {
+                      windowOffsetX += (mouseX - dragStartMouseX);
+                      windowOffsetY += (mouseY - dragStartMouseY);
+                      dragStartMouseX = mouseX;
+                      dragStartMouseY = mouseY;
+                  }
+
+                  int panelX = (this.width - this.panelWidth) / 2 + windowOffsetX;
+                  int panelY = (this.height - this.panelHeight) / 2 + windowOffsetY;
+
+                  if (leftClicked && isHovered(mouseX, mouseY, panelX, panelY, panelWidth, 34)) {
+                      draggingWindow = true;
+                      dragStartMouseX = mouseX;
+                      dragStartMouseY = mouseY;
+                  }
+
+                  graphics.fill(0, 0, this.width, this.height, 0x9005070B);
+
+                  drawBorderedRect(graphics, panelX - 2, panelY - 2, panelWidth + 4, panelHeight + 4, 0x4400E5FF, 0xFF00E5FF);
+                  drawBorderedRect(graphics, panelX, panelY, panelWidth, panelHeight, 0xF40B0E17, 0xFF1E293B);
+
+                  graphics.fill(panelX, panelY, panelX + panelWidth, panelY + 34, 0xFF111726);
+                  graphics.fill(panelX, panelY + 33, panelX + panelWidth, panelY + 35, 0xFF00E5FF);
+
+                  graphics.fill(panelX + 12, panelY + 9, panelX + 16, panelY + 25, 0xFF00E5FF);
+                  graphics.drawString(this.font, Component.literal("PROBOT"), panelX + 22, panelY + 9, 0xFFFFFFFF);
+                  graphics.drawString(this.font, Component.literal("v2.0 PREMIUM SUITE"), panelX + 22, panelY + 19, 0xFF00E5FF);
 
                   ModuleManager mm = ProBotClient.getModuleManager();
+                  Minecraft mc = Minecraft.getInstance();
+                  String hpText = mc.player != null ? String.format("HP: %.1f", mc.player.getHealth()) : "HP: 20.0";
+                  String activeText = "ACTIVE: " + mm.countActiveModules() + "/4";
+
+                  drawPillBadge(graphics, panelX + panelWidth - 196, panelY + 9, 64, 16, hpText, 0xFF162235, 0xFF10B981, 0xFF34D399);
+                  drawPillBadge(graphics, panelX + panelWidth - 126, panelY + 9, 64, 16, activeText, 0xFF162235, 0xFF00E5FF, 0xFF7DD3FC);
+                  drawPillBadge(graphics, panelX + panelWidth - 56, panelY + 9, 44, 16, "SAFE", 0xFF1C1635, 0xFFA855F7, 0xFFD8B4FE);
+
+                  int sidebarX = panelX + 10;
+                  int sidebarY = panelY + 42;
+                  int sidebarW = 168;
+                  int sidebarH = panelHeight - 64;
+                  drawBorderedRect(graphics, sidebarX, sidebarY, sidebarW, sidebarH, 0xCC0F1420, 0xFF1E293B);
+                  graphics.drawString(this.font, Component.literal("COMBAT MODULES"), sidebarX + 10, sidebarY + 8, 0xFF64748B);
+
                   AutoSwordModule sword = mm.getAutoSwordModule();
                   AutoCrystalModule crystal = mm.getAutoCrystalModule();
                   AutoElytraMaceModule mace = mm.getAutoElytraMaceModule();
                   AutoTotemModule totem = mm.getAutoTotemModule();
 
-                  int sidebarX = panelX + 12;
-                  int tabStartY = panelY + 42;
-                  int tabHeight = 24;
-                  int tabGap = 6;
+                  int cardStartY = sidebarY + 22;
+                  int cardStep = 47;
 
-                  addModuleSidebarRow(sidebarX, tabStartY, 0, "Auto CPVP Sword", sword.isEnabled(), () -> sword.setEnabled(!sword.isEnabled()));
-                  addModuleSidebarRow(sidebarX, tabStartY + (tabHeight + tabGap), 1, "Auto Crystal PvP", crystal.isEnabled(), () -> crystal.setEnabled(!crystal.isEnabled()));
-                  addModuleSidebarRow(sidebarX, tabStartY + (tabHeight + tabGap) * 2, 2, "Auto Elytra Mace", mace.isEnabled(), () -> mace.setEnabled(!mace.isEnabled()));
-                  addModuleSidebarRow(sidebarX, tabStartY + (tabHeight + tabGap) * 3, 3, "Auto Totem", totem.isEnabled(), () -> totem.setEnabled(!totem.isEnabled()));
+                  renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
+                          sidebarX + 6, cardStartY, sidebarW - 12, 42, 0,
+                          "Auto CPVP Sword", "Criticals + 1 Web + Gap",
+                          sword.isEnabled(), () -> sword.setEnabled(!sword.isEnabled()));
 
-                  int cfgX = panelX + 198;
-                  int cfgY = panelY + 62;
-                  int cfgWidth = 216;
-                  int rowStep = 28;
+                  renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
+                          sidebarX + 6, cardStartY + cardStep, sidebarW - 12, 42, 1,
+                          "Auto Crystal PvP", "Smart Obby + Safe Pearl",
+                          crystal.isEnabled(), () -> crystal.setEnabled(!crystal.isEnabled()));
 
-                  if (selectedTab == 0) {
-                      addSettingButton(cfgX, cfgY, cfgWidth, "Target Nearest Only", sword.isTargetNearestOnly(), () -> sword.setTargetNearestOnly(!sword.isTargetNearestOnly()));
-                      addSettingButton(cfgX, cfgY + rowStep, cfgWidth, "Target Players", sword.isTargetPlayers(), () -> sword.setTargetPlayers(!sword.isTargetPlayers()));
-                      addSettingButton(cfgX, cfgY + rowStep * 2, cfgWidth, "Target Mobs", sword.isTargetMobs(), () -> sword.setTargetMobs(!sword.isTargetMobs()));
-                      addSettingButton(cfgX, cfgY + rowStep * 3, cfgWidth, "Auto Web (1 Web Only)", sword.isAutoWebSingle(), () -> sword.setAutoWebSingle(!sword.isAutoWebSingle()));
-                      addSettingButton(cfgX, cfgY + rowStep * 4, cfgWidth, "Low HP Web + Run + Gap", sword.isLowHpWebRunGap(), () -> sword.setLowHpWebRunGap(!sword.isLowHpWebRunGap()));
-                  } else if (selectedTab == 1) {
-                      addSettingButton(cfgX, cfgY, cfgWidth, "Target Players", crystal.isTargetPlayers(), () -> crystal.setTargetPlayers(!crystal.isTargetPlayers()));
-                      addSettingButton(cfgX, cfgY + rowStep, cfgWidth, "Target Mobs", crystal.isTargetMobs(), () -> crystal.setTargetMobs(!crystal.isTargetMobs()));
-                      addSettingButton(cfgX, cfgY + rowStep * 2, cfgWidth, "Safe Path Auto Pearl", crystal.isSafePathAutoPearl(), () -> crystal.setSafePathAutoPearl(!crystal.isSafePathAutoPearl()));
-                      addSettingButton(cfgX, cfgY + rowStep * 3, cfgWidth, "Smart Auto Obsidian", crystal.isSmartAutoObsidian(), () -> crystal.setSmartAutoObsidian(!crystal.isSmartAutoObsidian()));
-                      addSettingButton(cfgX, cfgY + rowStep * 4, cfgWidth, "Safe Hole Auto Anchor", crystal.isSafeHoleAutoAnchor(), () -> crystal.setSafeHoleAutoAnchor(!crystal.isSafeHoleAutoAnchor()));
-                  } else if (selectedTab == 2) {
-                      addSettingButton(cfgX, cfgY, cfgWidth, "Mace Target Players", mace.isMaceTargetPlayers(), () -> mace.setMaceTargetPlayers(!mace.isMaceTargetPlayers()));
-                      addSettingButton(cfgX, cfgY + rowStep, cfgWidth, "Mace Target Mobs", mace.isMaceTargetMobs(), () -> mace.setMaceTargetMobs(!mace.isMaceTargetMobs()));
-                  } else if (selectedTab == 3) {
-                      addSettingButton(cfgX, cfgY, cfgWidth, "Auto Totem", totem.isEnabled(), () -> totem.setEnabled(!totem.isEnabled()));
-                      this.addRenderableWidget(
-                              Button.builder(
-                                      Component.literal("Totem Swap Speed: " + totem.getSwapSpeed().getLabel()),
-                                      btn -> {
-                                          totem.cycleSwapSpeed();
-                                          this.init();
-                                      }
-                              ).bounds(cfgX, cfgY + rowStep, cfgWidth, 22).build()
-                      );
+                  renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
+                          sidebarX + 6, cardStartY + cardStep * 2, sidebarW - 12, 42, 2,
+                          "Auto Elytra Mace", "3-Phase Wind + Rocket",
+                          mace.isEnabled(), () -> mace.setEnabled(!mace.isEnabled()));
+
+                  renderModuleCard(graphics, mouseX, mouseY, leftClicked, rightClicked,
+                          sidebarX + 6, cardStartY + cardStep * 3, sidebarW - 12, 42, 3,
+                          "Auto Totem", "Offhand Pop Protection",
+                          totem.isEnabled(), () -> totem.setEnabled(!totem.isEnabled()));
+
+                  int cfgPanelX = panelX + 186;
+                  int cfgPanelY = panelY + 42;
+                  int cfgPanelW = panelWidth - 196;
+                  int cfgPanelH = panelHeight - 64;
+                  drawBorderedRect(graphics, cfgPanelX, cfgPanelY, cfgPanelW, cfgPanelH, 0xCC0F1420, 0xFF1E293B);
+
+                  renderSelectedModuleConfig(graphics, mouseX, mouseY, leftClicked, cfgPanelX, cfgPanelY, cfgPanelW, mm);
+
+                  graphics.fill(panelX, panelY + panelHeight - 18, panelX + panelWidth, panelY + panelHeight, 0xFF0E131F);
+                  String footer = "L-Click Switch: Toggle  |  Click Card / R-Click: CFG  |  Drag Header to Move";
+                  graphics.drawCenteredString(this.font, Component.literal(footer), panelX + panelWidth / 2, panelY + panelHeight - 13, 0xFF64748B);
+
+                  wasLeftDown = leftDown;
+                  wasRightDown = rightDown;
+              }
+
+              private void renderModuleCard(
+                      GuiGraphics graphics, int mouseX, int mouseY,
+                      boolean leftClicked, boolean rightClicked,
+                      int x, int y, int w, int h, int tabIndex,
+                      String title, String subtitle,
+                      boolean enabled, Runnable onToggle
+              ) {
+                  boolean selected = (selectedTab == tabIndex);
+                  boolean cardHovered = isHovered(mouseX, mouseY, x, y, w, h);
+
+                  int switchW = 28;
+                  int switchH = 14;
+                  int switchX = x + w - switchW - 7;
+                  int switchY = y + 8;
+                  boolean switchHovered = isHovered(mouseX, mouseY, switchX - 2, switchY - 2, switchW + 4, switchH + 4);
+
+                  int cfgBtnW = 30;
+                  int cfgBtnH = 12;
+                  int cfgBtnX = x + w - cfgBtnW - 6;
+                  int cfgBtnY = y + h - cfgBtnH - 5;
+
+                  int bgColor = selected ? 0xFF172236 : (cardHovered ? 0xFF141C2E : 0xFF101624);
+                  int borderColor = selected ? 0xFF00E5FF : (enabled ? 0xFF1D4ED8 : 0xFF1E293B);
+
+                  drawBorderedRect(graphics, x, y, w, h, bgColor, borderColor);
+
+                  if (selected) {
+                      graphics.fill(x, y, x + 3, y + h, 0xFF00E5FF);
+                  } else if (enabled) {
+                      graphics.fill(x, y, x + 2, y + h, 0xFF3B82F6);
+                  }
+
+                  graphics.drawString(this.font, Component.literal(title), x + 8, y + 7, enabled ? 0xFFFFFFFF : 0xFFCBD5E1);
+                  graphics.drawString(this.font, Component.literal(subtitle), x + 8, y + 20, 0xFF64748B);
+
+                  drawNeonToggleSwitch(graphics, switchX, switchY, switchW, switchH, enabled);
+
+                  int cfgBg = selected ? 0xFF00E5FF : 0xFF1E293B;
+                  int cfgFg = selected ? 0xFF090D16 : 0xFF94A3B8;
+                  graphics.fill(cfgBtnX, cfgBtnY, cfgBtnX + cfgBtnW, cfgBtnY + cfgBtnH, cfgBg);
+                  graphics.drawCenteredString(this.font, Component.literal("CFG"), cfgBtnX + cfgBtnW / 2, cfgBtnY + 2, cfgFg);
+
+                  if (leftClicked && cardHovered) {
+                      if (switchHovered) {
+                          onToggle.run();
+                      } else {
+                          selectedTab = tabIndex;
+                      }
+                  } else if (rightClicked && cardHovered) {
+                      selectedTab = tabIndex;
                   }
               }
 
-              private void addModuleSidebarRow(int x, int y, int tabIndex, String name, boolean moduleEnabled, Runnable onToggle) {
-                  String stateTag = moduleEnabled ? "[ON]" : "[OFF]";
-                  this.addRenderableWidget(
-                          Button.builder(
-                                  Component.literal(name + " " + stateTag),
-                                  btn -> {
-                                      onToggle.run();
-                                      this.init();
-                                  }
-                          ).bounds(x, y, 132, 22).build()
-                  );
+              private void renderSelectedModuleConfig(
+                      GuiGraphics graphics, int mouseX, int mouseY, boolean leftClicked,
+                      int x, int y, int w, ModuleManager mm
+              ) {
+                  AutoSwordModule sword = mm.getAutoSwordModule();
+                  AutoCrystalModule crystal = mm.getAutoCrystalModule();
+                  AutoElytraMaceModule mace = mm.getAutoElytraMaceModule();
+                  AutoTotemModule totem = mm.getAutoTotemModule();
 
-                  String cfgTag = (selectedTab == tabIndex) ? "> CFG <" : "CFG";
-                  this.addRenderableWidget(
-                          Button.builder(
-                                  Component.literal(cfgTag),
-                                  btn -> {
-                                      selectedTab = tabIndex;
-                                      this.init();
-                                  }
-                          ).bounds(x + 136, y, 40, 22).build()
-                  );
+                  String headerTitle;
+                  String statusLabel;
+                  boolean moduleActive;
+
+                  if (selectedTab == 0) {
+                      headerTitle = "AUTO CPVP SWORD SETTINGS";
+                      moduleActive = sword.isEnabled();
+                      statusLabel = moduleActive ? "ACTIVE" : "STANDBY";
+                  } else if (selectedTab == 1) {
+                      headerTitle = "AUTO CRYSTAL PVP SETTINGS";
+                      moduleActive = crystal.isEnabled();
+                      statusLabel = moduleActive ? "AGGRESSIVE" : "STANDBY";
+                  } else if (selectedTab == 2) {
+                      headerTitle = "AUTO ELYTRA MACE SETTINGS";
+                      moduleActive = mace.isEnabled();
+                      statusLabel = mace.getCurrentPhase().name();
+                  } else {
+                      headerTitle = "AUTO TOTEM SETTINGS";
+                      moduleActive = totem.isEnabled();
+                      statusLabel = "DELAY: " + totem.getSwapSpeed().getLabel();
+                  }
+
+                  graphics.fill(x + 1, y + 1, x + w - 1, y + 28, 0xFF131B2E);
+                  graphics.fill(x + 1, y + 28, x + w - 1, y + 29, 0xFF1E293B);
+                  graphics.drawString(this.font, Component.literal(headerTitle), x + 10, y + 10, 0xFF00E5FF);
+
+                  int badgeColor = moduleActive ? 0xFF10B981 : 0xFF475569;
+                  drawPillBadge(graphics, x + w - 82, y + 6, 74, 16, statusLabel, 0xFF0B0F19, badgeColor, 0xFFFFFFFF);
+
+                  int rowX = x + 10;
+                  int rowY = y + 36;
+                  int rowW = w - 20;
+                  int rowH = 32;
+                  int rowStep = 36;
+
+                  if (selectedTab == 0) {
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
+                              "Target Nearest Only", "Prioritize closest entity in range",
+                              sword.isTargetNearestOnly(), () -> sword.setTargetNearestOnly(!sword.isTargetNearestOnly()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep, rowW, rowH,
+                              "Target Players", "Attack enemy players automatically",
+                              sword.isTargetPlayers(), () -> sword.setTargetPlayers(!sword.isTargetPlayers()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 2, rowW, rowH,
+                              "Target Mobs", "Attack hostile & neutral mobs",
+                              sword.isTargetMobs(), () -> sword.setTargetMobs(!sword.isTargetMobs()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 3, rowW, rowH,
+                              "Auto Web (1 Web Only)", "Place a single cobweb at enemy feet",
+                              sword.isAutoWebSingle(), () -> sword.setAutoWebSingle(!sword.isAutoWebSingle()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 4, rowW, rowH,
+                              "Low HP Web + Run + Gap", "Web enemy & eat Golden Apple at <= 9 HP",
+                              sword.isLowHpWebRunGap(), () -> sword.setLowHpWebRunGap(!sword.isLowHpWebRunGap()));
+
+                  } else if (selectedTab == 1) {
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
+                              "Target Players", "Engage players with Crystal & Sword combo",
+                              crystal.isTargetPlayers(), () -> crystal.setTargetPlayers(!crystal.isTargetPlayers()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep, rowW, rowH,
+                              "Target Mobs", "Engage mobs with End Crystals",
+                              crystal.isTargetMobs(), () -> crystal.setTargetMobs(!crystal.isTargetMobs()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 2, rowW, rowH,
+                              "Safe Path Auto Pearl", "Raycast clear upward pearl arc to target",
+                              crystal.isSafePathAutoPearl(), () -> crystal.setSafePathAutoPearl(!crystal.isSafePathAutoPearl()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 3, rowW, rowH,
+                              "Smart Auto Obsidian", "Place 1 smart Obsidian base for crystals",
+                              crystal.isSmartAutoObsidian(), () -> crystal.setSmartAutoObsidian(!crystal.isSmartAutoObsidian()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep * 4, rowW, rowH,
+                              "Safe Hole Auto Anchor", "Use Respawn Anchor + shield Obby in holes",
+                              crystal.isSafeHoleAutoAnchor(), () -> crystal.setSafeHoleAutoAnchor(!crystal.isSafeHoleAutoAnchor()));
+
+                  } else if (selectedTab == 2) {
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
+                              "Mace Target Players", "Launch & dive-smash enemy players",
+                              mace.isMaceTargetPlayers(), () -> mace.setMaceTargetPlayers(!mace.isMaceTargetPlayers()));
+
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep, rowW, rowH,
+                              "Mace Target Mobs", "Launch & dive-smash mobs",
+                              mace.isMaceTargetMobs(), () -> mace.setMaceTargetMobs(!mace.isMaceTargetMobs()));
+
+                      int infoY = rowY + rowStep * 2 + 4;
+                      drawBorderedRect(graphics, rowX, infoY, rowW, 74, 0xFF101726, 0xFF1E293B);
+                      graphics.drawString(this.font, Component.literal("3-PHASE HIGH ALTITUDE COMBO"), rowX + 10, infoY + 8, 0xFF00E5FF);
+                      graphics.drawString(this.font, Component.literal("1. GROUND: Jump + Wind Charge straight down"), rowX + 10, infoY + 24, 0xFF94A3B8);
+                      graphics.drawString(this.font, Component.literal("2. CLIMB: Equip Elytra + Rocket 15m+ above target"), rowX + 10, infoY + 38, 0xFF94A3B8);
+                      graphics.drawString(this.font, Component.literal("3. SMASH: Unequip Elytra -> Chestplate + Mace hit"), rowX + 10, infoY + 52, 0xFF94A3B8);
+
+                  } else if (selectedTab == 3) {
+                      renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
+                              "Auto Totem Enabled", "Automatically replenish offhand Totem",
+                              totem.isEnabled(), () -> totem.setEnabled(!totem.isEnabled()));
+
+                      int speedRowY = rowY + rowStep;
+                      drawBorderedRect(graphics, rowX, speedRowY, rowW, 44, 0xFF12192A, 0xFF1E293B);
+                      graphics.drawString(this.font, Component.literal("Totem Swap Speed"), rowX + 10, speedRowY + 8, 0xFFFFFFFF);
+                      graphics.drawString(this.font, Component.literal("Select delay after offhand totem pops"), rowX + 10, speedRowY + 21, 0xFF64748B);
+
+                      AutoTotemModule.SwapSpeed[] speeds = AutoTotemModule.SwapSpeed.values();
+                      int segW = 34;
+                      int segH = 18;
+                      int segStartX = rowX + rowW - (segW * 3 + 14);
+                      int segY = speedRowY + 13;
+
+                      for (int i = 0; i < speeds.length; i++) {
+                          AutoTotemModule.SwapSpeed sp = speeds[i];
+                          int bx = segStartX + i * (segW + 4);
+                          boolean active = (totem.getSwapSpeed() == sp);
+                          boolean hovered = isHovered(mouseX, mouseY, bx, segY, segW, segH);
+
+                          int bg = active ? 0xFF00E5FF : (hovered ? 0xFF26334D : 0xFF182235);
+                          int fg = active ? 0xFF090D16 : 0xFFE2E8F0;
+                          drawBorderedRect(graphics, bx, segY, segW, segH, bg, active ? 0xFF7DD3FC : 0xFF334155);
+                          graphics.drawCenteredString(this.font, Component.literal(sp.getLabel()), bx + segW / 2, segY + 5, fg);
+
+                          if (leftClicked && hovered) {
+                              totem.setSwapSpeed(sp);
+                          }
+                      }
+                  }
               }
 
-              private void addSettingButton(int x, int y, int width, String settingName, boolean currentValue, Runnable onClick) {
-                  String statusText = currentValue ? "ON" : "OFF";
-                  this.addRenderableWidget(
-                          Button.builder(
-                                  Component.literal(settingName + ": " + statusText),
-                                  btn -> {
-                                      onClick.run();
-                                      this.init();
-                                  }
-                          ).bounds(x, y, width, 22).build()
-                  );
+              private void renderToggleRow(
+                      GuiGraphics graphics, int mouseX, int mouseY, boolean leftClicked,
+                      int x, int y, int w, int h,
+                      String title, String description,
+                      boolean value, Runnable onClick
+              ) {
+                  boolean hovered = isHovered(mouseX, mouseY, x, y, w, h);
+                  int bg = hovered ? 0xFF172136 : 0xFF12192A;
+                  int border = value ? 0xFF1E3A8A : (hovered ? 0xFF334155 : 0xFF1E293B);
+
+                  drawBorderedRect(graphics, x, y, w, h, bg, border);
+                  graphics.drawString(this.font, Component.literal(title), x + 10, y + 6, value ? 0xFFFFFFFF : 0xFFCBD5E1);
+                  graphics.drawString(this.font, Component.literal(description), x + 10, y + 18, 0xFF64748B);
+
+                  int swW = 32;
+                  int swH = 14;
+                  int swX = x + w - swW - 10;
+                  int swY = y + (h - swH) / 2;
+                  drawNeonToggleSwitch(graphics, swX, swY, swW, swH, value);
+
+                  if (leftClicked && hovered) {
+                      onClick.run();
+                  }
               }
 
-              @Override
-              public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-                  graphics.fill(0, 0, this.width, this.height, 0x88080A10);
+              private void drawNeonToggleSwitch(GuiGraphics graphics, int x, int y, int w, int h, boolean enabled) {
+                  int trackColor = enabled ? 0xFF0284C7 : 0xFF1E293B;
+                  int borderColor = enabled ? 0xFF00E5FF : 0xFF475569;
+                  drawBorderedRect(graphics, x, y, w, h, trackColor, borderColor);
 
-                  graphics.fill(panelX - 2, panelY - 2, panelX + panelWidth + 2, panelY + panelHeight + 2, 0xFF00C8FF);
-                  graphics.fill(panelX, panelY, panelX + panelWidth, panelY + panelHeight, 0xF212151E);
+                  int knobSize = h - 4;
+                  int knobX = enabled ? (x + w - knobSize - 2) : (x + 2);
+                  int knobY = y + 2;
+                  int knobColor = enabled ? 0xFFFFFFFF : 0xFF94A3B8;
+                  graphics.fill(knobX, knobY, knobX + knobSize, knobY + knobSize, knobColor);
+              }
 
-                  graphics.fill(panelX, panelY, panelX + panelWidth, panelY + 30, 0xFF1A2030);
-                  graphics.drawCenteredString(this.font, Component.literal("PROBOT 1.21.11 PVP CLIENT  |  ANTI-CHEAT SAFE"), panelX + panelWidth / 2, panelY + 11, 0xFF00E5FF);
+              private void drawPillBadge(GuiGraphics graphics, int x, int y, int w, int h, String text, int bg, int border, int textColor) {
+                  drawBorderedRect(graphics, x, y, w, h, bg, border);
+                  graphics.drawCenteredString(this.font, Component.literal(text), x + w / 2, y + 4, textColor);
+              }
 
-                  graphics.fill(panelX + 190, panelY + 34, panelX + 192, panelY + panelHeight - 10, 0xFF283246);
+              private void drawBorderedRect(GuiGraphics graphics, int x, int y, int w, int h, int fillColor, int borderColor) {
+                  graphics.fill(x, y, x + w, y + h, fillColor);
+                  graphics.fill(x, y, x + w, y + 1, borderColor);
+                  graphics.fill(x, y + h - 1, x + w, y + h, borderColor);
+                  graphics.fill(x, y, x + 1, y + h, borderColor);
+                  graphics.fill(x + w - 1, y, x + w, y + h, borderColor);
+              }
 
-                  String activeTitle = switch (selectedTab) {
-                      case 0 -> "CFG: AUTO CPVP SWORD";
-                      case 1 -> "CFG: AUTO CRYSTAL PVP";
-                      case 2 -> "CFG: AUTO ELYTRA MACE (" + ProBotClient.getModuleManager().getAutoElytraMaceModule().getCurrentPhase().name() + ")";
-                      default -> "CFG: AUTO TOTEM";
-                  };
-                  graphics.drawString(this.font, Component.literal(activeTitle), panelX + 200, panelY + 42, 0xFFFFFFFF);
-
-                  String footerText = "Silent Same-Tick Rotations  |  Legit Keys  |  Press C / Right Shift / ESC";
-                  graphics.drawCenteredString(this.font, Component.literal(footerText), panelX + panelWidth / 2, panelY + panelHeight - 16, 0xFF8CA0B8);
-
-                  super.render(graphics, mouseX, mouseY, partialTick);
+              private boolean isHovered(int mouseX, int mouseY, int x, int y, int w, int h) {
+                  return mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h;
               }
 
               @Override
