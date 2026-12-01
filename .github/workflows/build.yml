@@ -527,6 +527,20 @@ jobs:
                   return -1;
               }
 
+              public static int findEmptyInventoryMenuSlot(LocalPlayer player) {
+                  for (int i = 9; i < 36; i++) {
+                      if (player.getInventory().getItem(i).isEmpty()) {
+                          return i;
+                      }
+                  }
+                  for (int i = 0; i < 9; i++) {
+                      if (player.getInventory().getItem(i).isEmpty()) {
+                          return i + 36;
+                      }
+                  }
+                  return -1;
+              }
+
               public static boolean isChestplateItem(ItemStack stack) {
                   if (stack.isEmpty()) {
                       return false;
@@ -548,6 +562,15 @@ jobs:
                   mc.gameMode.handleInventoryMouseClick(containerId, sourceMenuSlot, 0, ClickType.PICKUP, player);
                   mc.gameMode.handleInventoryMouseClick(containerId, targetContainerSlot, 0, ClickType.PICKUP, player);
                   mc.gameMode.handleInventoryMouseClick(containerId, sourceMenuSlot, 0, ClickType.PICKUP, player);
+              }
+
+              public static void moveContainerSlotToEmptySlot(Minecraft mc, LocalPlayer player, int sourceContainerSlot, int emptyMenuSlot) {
+                  if (mc.gameMode == null || emptyMenuSlot < 0) {
+                      return;
+                  }
+                  int containerId = player.inventoryMenu.containerId;
+                  mc.gameMode.handleInventoryMouseClick(containerId, sourceContainerSlot, 0, ClickType.PICKUP, player);
+                  mc.gameMode.handleInventoryMouseClick(containerId, emptyMenuSlot, 0, ClickType.PICKUP, player);
               }
           }
           EOF
@@ -740,10 +763,6 @@ jobs:
                   }
                   BlockState state = mc.level.getBlockState(pos);
                   return state.is(Blocks.COBWEB) || state.is(Blocks.LAVA) || state.is(Blocks.FIRE) || state.is(Blocks.MAGMA_BLOCK);
-              }
-
-              private static boolean isSolidObstacle(Minecraft mc, LocalPlayer player, BlockPos pos) {
-                  return isSolidObstacle(mc, pos);
               }
 
               private static boolean isSolidObstacle(Minecraft mc, BlockPos pos) {
@@ -1812,7 +1831,7 @@ jobs:
 
               public enum MaceMode {
                   WIND_MACE("WindCharge + Mace"),
-                  WIND_ELYTRA_MACE("Wind + Elytra Legit + Mace"),
+                  WIND_ELYTRA_MACE("Wind + Elytra Up/Down + Mace"),
                   ELY_MACE_WIND_SPEAR("Ely + Mace + Wind + Spear Lunge");
 
                   private final String label;
@@ -1834,20 +1853,16 @@ jobs:
               private boolean enabled = false;
               private boolean maceTargetPlayers = true;
               private boolean maceTargetMobs = false;
-              private MaceMode maceMode = MaceMode.ELY_MACE_WIND_SPEAR;
+              private MaceMode maceMode = MaceMode.WIND_ELYTRA_MACE;
 
               private Phase currentPhase = Phase.GROUND;
               private int phaseTicks = 0;
-              private int rocketCooldownTicks = 0;
               private boolean windChargeUsedThisCycle = false;
+              private boolean rocketUsedThisCycle = false;
               private boolean spearLungedThisCycle = false;
               private int smashAttacksThisDive = 0;
 
               public void onTick(Minecraft mc) {
-                  if (rocketCooldownTicks > 0) {
-                      rocketCooldownTicks--;
-                  }
-
                   if (!enabled) {
                       return;
                   }
@@ -1859,13 +1874,13 @@ jobs:
 
                   LivingEntity target = TargetUtil.findTarget(mc, maceTargetPlayers, maceTargetMobs, true, 48.0);
                   if (target == null) {
-                      ensureChestplateEquipped(mc, player);
+                      forceUnequipElytra(mc, player);
                       MovementUtil.releaseMovementKeys(mc);
                       resetState();
                       return;
                   }
 
-                  RotationUtil.smoothLookAtEntity(player, target, 42.0f, 36.0f);
+                  RotationUtil.smoothLookAtEntity(player, target, 45.0f, 38.0f);
                   phaseTicks++;
 
                   switch (currentPhase) {
@@ -1876,25 +1891,25 @@ jobs:
               }
 
               private void handleGroundPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
-                  ensureChestplateEquipped(mc, player);
+                  forceUnequipElytra(mc, player);
 
-                  Vec3 predictedPos = getPredictedTargetPosition(target, 2.0);
+                  Vec3 predictedPos = getPredictedTargetPosition(target, 1.8);
                   double horizontalDist = horizontalDistanceToPos(player, predictedPos);
 
-                  double launchRange = (maceMode == MaceMode.WIND_MACE) ? 4.8 : 9.0;
+                  double launchRange = (maceMode == MaceMode.WIND_MACE) ? 4.8 : 6.8;
                   if (horizontalDist > launchRange) {
                       MovementUtil.moveSmartToward(mc, player, predictedPos, 0.0f, true, false);
                       return;
                   }
 
-                  boolean pulseJump = (phaseTicks % 2 == 1);
-                  MovementUtil.moveSmartToward(mc, player, predictedPos, 0.0f, true, pulseJump);
+                  boolean jumpNow = player.onGround();
+                  MovementUtil.moveSmartToward(mc, player, predictedPos, 0.0f, true, jumpNow);
 
                   int windChargeSlot = InventoryUtil.findHotbarSlot(player, Items.WIND_CHARGE);
                   if (windChargeSlot != -1 && !windChargeUsedThisCycle) {
                       int prevSlot = player.getInventory().getSelectedSlot();
                       InventoryUtil.selectHotbarSlot(player, windChargeSlot);
-                      RotationUtil.lookAtDirectionAndExecute(player, player.getYRot(), 89.0f, 3, () -> {
+                      RotationUtil.lookAtDirectionAndExecute(player, player.getYRot(), 90.0f, 3, () -> {
                           mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                           player.swing(InteractionHand.MAIN_HAND);
                       });
@@ -1902,13 +1917,13 @@ jobs:
                       windChargeUsedThisCycle = true;
                   }
 
-                  if (!player.onGround() && (player.getDeltaMovement().y > 0.12 || phaseTicks >= 3)) {
+                  if (!player.onGround() && (player.getDeltaMovement().y > 0.1 || phaseTicks >= 2)) {
                       if (maceMode == MaceMode.WIND_MACE) {
                           transitionTo(Phase.DIVING_SMASH);
                       } else {
                           transitionTo(Phase.CLIMBING_HIGH);
                       }
-                  } else if (phaseTicks >= 10) {
+                  } else if (phaseTicks >= 8) {
                       if (maceMode == MaceMode.WIND_MACE) {
                           transitionTo(Phase.DIVING_SMASH);
                       } else {
@@ -1919,6 +1934,7 @@ jobs:
 
               private void handleClimbingHighPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
                   if (maceMode == MaceMode.WIND_MACE) {
+                      forceUnequipElytra(mc, player);
                       transitionTo(Phase.DIVING_SMASH);
                       return;
                   }
@@ -1929,30 +1945,46 @@ jobs:
                   int spearSlot = InventoryUtil.findSpearOrTridentHotbarSlot(player);
 
                   if (!hasElytraAvailable && spearSlot == -1) {
+                      forceUnequipElytra(mc, player);
                       transitionTo(Phase.DIVING_SMASH);
                       return;
                   }
 
-                  if (hasElytraAvailable) {
-                      equipElytraInChestSlot(mc, player);
-                  }
-
-                  Vec3 predictedTarget = getPredictedTargetPosition(target, 3.0);
-                  Vec3 highApex = new Vec3(predictedTarget.x, target.getY() + 19.0, predictedTarget.z);
-                  boolean tapJump = !player.isFallFlying() && !player.onGround() && (phaseTicks % 2 == 1);
-                  MovementUtil.moveSmartToward(mc, player, highApex, 0.0f, true, tapJump);
-
-                  if (hasElytraAvailable && !player.isFallFlying() && !player.onGround() && player.connection != null) {
-                      player.connection.send(new ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
-                  }
-
+                  Vec3 predictedTarget = getPredictedTargetPosition(target, 2.0);
                   double altitudeAboveTarget = player.getY() - target.getY();
 
+                  if (hasElytraAvailable && phaseTicks <= 6) {
+                      equipElytraInChestSlot(mc, player);
+
+                      if (!player.isFallFlying() && !player.onGround()) {
+                          mc.options.keyJump.setDown(phaseTicks % 2 == 1);
+                          if (player.connection != null) {
+                              player.connection.send(new ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
+                          }
+                      } else {
+                          mc.options.keyJump.setDown(false);
+                      }
+
+                      if (!rocketUsedThisCycle && rocketSlot != -1 && (player.isFallFlying() || phaseTicks >= 2)) {
+                          Vec3 straightUpApex = new Vec3(predictedTarget.x, target.getY() + 18.0, predictedTarget.z);
+                          float[] apexRots = RotationUtil.getRotationsTo(player, straightUpApex);
+                          int prevSlot = player.getInventory().getSelectedSlot();
+                          InventoryUtil.selectHotbarSlot(player, rocketSlot);
+                          RotationUtil.lookAtDirectionAndExecute(player, apexRots[0], -86.0f, 3, () -> {
+                              mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                              player.swing(InteractionHand.MAIN_HAND);
+                          });
+                          InventoryUtil.selectHotbarSlot(player, prevSlot);
+                          rocketUsedThisCycle = true;
+                      }
+                  }
+
                   if (maceMode == MaceMode.ELY_MACE_WIND_SPEAR && spearSlot != -1 && !spearLungedThisCycle && phaseTicks >= 2) {
-                      float[] lungeRots = RotationUtil.getRotationsTo(player, new Vec3(predictedTarget.x, target.getY() + 14.0, predictedTarget.z));
+                      Vec3 lungeApex = new Vec3(predictedTarget.x, target.getY() + 12.0, predictedTarget.z);
+                      float[] lungeRots = RotationUtil.getRotationsTo(player, lungeApex);
                       int prevSlot = player.getInventory().getSelectedSlot();
                       InventoryUtil.selectHotbarSlot(player, spearSlot);
-                      RotationUtil.lookAtDirectionAndExecute(player, lungeRots[0], Math.min(-48.0f, lungeRots[1]), 4, () -> {
+                      RotationUtil.lookAtDirectionAndExecute(player, lungeRots[0], Math.min(-55.0f, lungeRots[1]), 3, () -> {
                           mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                           player.swing(InteractionHand.MAIN_HAND);
                       });
@@ -1960,49 +1992,24 @@ jobs:
                       spearLungedThisCycle = true;
                   }
 
-                  if (altitudeAboveTarget < 16.0 && rocketCooldownTicks == 0 && rocketSlot != -1 && player.isFallFlying()) {
-                      float[] apexRots = RotationUtil.getRotationsTo(player, highApex);
-                      float steepClimbPitch = Math.min(-75.0f, apexRots[1]);
-                      int prevSlot = player.getInventory().getSelectedSlot();
-                      InventoryUtil.selectHotbarSlot(player, rocketSlot);
-                      RotationUtil.lookAtDirectionAndExecute(player, apexRots[0], steepClimbPitch, 4, () -> {
-                          mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                          player.swing(InteractionHand.MAIN_HAND);
-                      });
-                      InventoryUtil.selectHotbarSlot(player, prevSlot);
-                      rocketCooldownTicks = 11;
-                  }
+                  MovementUtil.moveSmartToward(mc, player, predictedTarget, 0.0f, true, false);
 
-                  double horizDistToTarget = horizontalDistanceToPos(player, predictedTarget);
-                  boolean reachedPeakHeight = altitudeAboveTarget >= 14.5 || (altitudeAboveTarget >= 9.0 && horizDistToTarget <= 2.5);
-                  boolean timedOutOrGrounded = (phaseTicks > 42) || (phaseTicks > 8 && player.onGround());
+                  boolean reachedGoodDropHeight = altitudeAboveTarget >= 8.0;
+                  boolean climbPeakReached = phaseTicks >= 4 && player.getDeltaMovement().y <= 0.08;
+                  boolean maxAirTimeReached = phaseTicks >= 8;
 
-                  if (reachedPeakHeight || timedOutOrGrounded) {
-                      ensureChestplateEquipped(mc, player);
+                  if (reachedGoodDropHeight || climbPeakReached || maxAirTimeReached || player.onGround()) {
+                      forceUnequipElytra(mc, player);
                       mc.options.keyJump.setDown(false);
                       transitionTo(Phase.DIVING_SMASH);
                   }
               }
 
               private void handleDivingSmashPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
-                  ensureChestplateEquipped(mc, player);
+                  forceUnequipElytra(mc, player);
                   mc.options.keyJump.setDown(false);
 
-                  Vec3 predictedIntercept = getPredictedTargetPosition(target, 2.5);
-                  double horizDist = horizontalDistanceToPos(player, predictedIntercept);
-
-                  if (maceMode == MaceMode.ELY_MACE_WIND_SPEAR && !spearLungedThisCycle && horizDist > 3.2) {
-                      int spearSlot = InventoryUtil.findSpearOrTridentHotbarSlot(player);
-                      if (spearSlot != -1) {
-                          float[] diveRots = RotationUtil.getRotationsTo(player, predictedIntercept.add(0.0, target.getBbHeight() * 0.5, 0.0));
-                          InventoryUtil.selectHotbarSlot(player, spearSlot);
-                          RotationUtil.lookAtDirectionAndExecute(player, diveRots[0], diveRots[1], 3, () -> {
-                              mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                              player.swing(InteractionHand.MAIN_HAND);
-                          });
-                          spearLungedThisCycle = true;
-                      }
-                  }
+                  Vec3 predictedIntercept = getPredictedTargetPosition(target, 1.5);
 
                   int maceSlot = InventoryUtil.findHotbarSlot(player, Items.MACE);
                   if (maceSlot != -1) {
@@ -2016,25 +2023,22 @@ jobs:
 
                   MovementUtil.moveSmartToward(mc, player, predictedIntercept, 0.0f, true, false);
 
-                  Vec3 closestHitboxPoint = getClosestPointOnAABB(new Vec3(player.getX(), player.getEyeY(), player.getZ()), target.getBoundingBox());
-                  double hitboxReachDist = new Vec3(player.getX(), player.getEyeY(), player.getZ()).distanceTo(closestHitboxPoint);
-                  boolean fallingDown = player.fallDistance > 0.65f || player.getDeltaMovement().y < -0.06;
+                  Vec3 eyeVec = new Vec3(player.getX(), player.getEyeY(), player.getZ());
+                  Vec3 closestHitboxPoint = getClosestPointOnAABB(eyeVec, target.getBoundingBox());
+                  double hitboxReachDist = eyeVec.distanceTo(closestHitboxPoint);
+                  boolean fallingDown = player.fallDistance > 0.45f || player.getDeltaMovement().y < -0.04;
 
-                  if (hitboxReachDist <= 4.45 && (fallingDown || !player.onGround()) && smashAttacksThisDive < 2) {
+                  if (hitboxReachDist <= 4.5 && (fallingDown || !player.onGround()) && smashAttacksThisDive < 2) {
                       float[] rots = RotationUtil.getRotationsTo(player, closestHitboxPoint);
                       RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
                           mc.gameMode.attack(player, target);
                           player.swing(InteractionHand.MAIN_HAND);
                       });
                       smashAttacksThisDive++;
-                      if (smashAttacksThisDive >= 2 || player.onGround()) {
-                          resetState();
-                          return;
-                      }
                   }
 
-                  if (player.onGround() && phaseTicks > 3) {
-                      if (hitboxReachDist <= 3.85 && smashAttacksThisDive == 0) {
+                  if (player.onGround() || phaseTicks >= 22) {
+                      if (hitboxReachDist <= 3.9 && smashAttacksThisDive == 0) {
                           float[] rots = RotationUtil.getRotationsTo(player, closestHitboxPoint);
                           RotationUtil.executeWithSameTickRotation(player, rots[0], rots[1], () -> {
                               mc.gameMode.attack(player, target);
@@ -2072,19 +2076,33 @@ jobs:
                   }
               }
 
-              private void ensureChestplateEquipped(Minecraft mc, LocalPlayer player) {
+              private void forceUnequipElytra(Minecraft mc, LocalPlayer player) {
+                  if (player.isFallFlying()) {
+                      player.stopFallFlying();
+                  }
                   ItemStack chestStack = player.getItemBySlot(EquipmentSlot.CHEST);
                   if (!chestStack.is(Items.ELYTRA)) {
                       return;
                   }
+
                   int chestplateMenuSlot = InventoryUtil.findInventoryMenuSlot(player, InventoryUtil::isChestplateItem);
                   if (chestplateMenuSlot != -1) {
                       InventoryUtil.swapInventorySlotWithContainerSlot(mc, player, chestplateMenuSlot, InventoryUtil.CHEST_ARMOR_SLOT_ID);
-                  } else {
-                      int emptyMenuSlot = InventoryUtil.findInventoryMenuSlot(player, ItemStack::isEmpty);
-                      if (emptyMenuSlot != -1) {
-                          InventoryUtil.swapInventorySlotWithContainerSlot(mc, player, emptyMenuSlot, InventoryUtil.CHEST_ARMOR_SLOT_ID);
-                      }
+                      player.stopFallFlying();
+                      return;
+                  }
+
+                  int emptyMenuSlot = InventoryUtil.findEmptyInventoryMenuSlot(player);
+                  if (emptyMenuSlot != -1) {
+                      InventoryUtil.moveContainerSlotToEmptySlot(mc, player, InventoryUtil.CHEST_ARMOR_SLOT_ID, emptyMenuSlot);
+                      player.stopFallFlying();
+                      return;
+                  }
+
+                  int fallbackSlot = InventoryUtil.findInventoryMenuSlot(player, stack -> !stack.is(Items.ELYTRA));
+                  if (fallbackSlot != -1) {
+                      InventoryUtil.swapInventorySlotWithContainerSlot(mc, player, fallbackSlot, InventoryUtil.CHEST_ARMOR_SLOT_ID);
+                      player.stopFallFlying();
                   }
               }
 
@@ -2103,6 +2121,7 @@ jobs:
                   this.currentPhase = Phase.GROUND;
                   this.phaseTicks = 0;
                   this.windChargeUsedThisCycle = false;
+                  this.rocketUsedThisCycle = false;
                   this.spearLungedThisCycle = false;
                   this.smashAttacksThisDive = 0;
               }
@@ -2134,7 +2153,7 @@ jobs:
                   Minecraft mc = Minecraft.getInstance();
                   if (!enabled) {
                       if (mc.player != null) {
-                          ensureChestplateEquipped(mc, mc.player);
+                          forceUnequipElytra(mc, mc.player);
                       }
                       MovementUtil.releaseMovementKeys(mc);
                       resetState();
@@ -2333,7 +2352,7 @@ jobs:
 
                   graphics.fill(panelX + 12, panelY + 9, panelX + 16, panelY + 25, 0xFF00E5FF);
                   graphics.drawString(this.font, Component.literal("PROBOT"), panelX + 22, panelY + 9, 0xFFFFFFFF);
-                  graphics.drawString(this.font, Component.literal("v3.5 HEAD-ONLY STEALTH"), panelX + 22, panelY + 19, 0xFF00E5FF);
+                  graphics.drawString(this.font, Component.literal("v4.0 UP-AND-DOWN MACE EDITION"), panelX + 22, panelY + 19, 0xFF00E5FF);
 
                   ModuleManager mm = ProBotClient.getModuleManager();
                   Minecraft mc = Minecraft.getInstance();
@@ -2536,11 +2555,11 @@ jobs:
 
                   } else if (selectedTab == 2) {
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY, rowW, rowH,
-                              "Mace Target Players", "Zero-miss predictive smash on players",
+                              "Mace Target Players", "Up-and-down zero-miss smash on players",
                               mace.isMaceTargetPlayers(), () -> mace.setMaceTargetPlayers(!mace.isMaceTargetPlayers()));
 
                       renderToggleRow(graphics, mouseX, mouseY, leftClicked, rowX, rowY + rowStep, rowW, rowH,
-                              "Mace Target Mobs", "Zero-miss predictive smash on mobs",
+                              "Mace Target Mobs", "Up-and-down zero-miss smash on mobs",
                               mace.isMaceTargetMobs(), () -> mace.setMaceTargetMobs(!mace.isMaceTargetMobs()));
 
                       int modeBoxY = rowY + rowStep * 2;
@@ -2566,7 +2585,7 @@ jobs:
                       drawBorderedRect(graphics, rowX + 10, btnY2, btnW, btnH,
                               m2Active ? 0xFF0284C7 : (m2Hover ? 0xFF1E293B : 0xFF0F172A),
                               m2Active ? 0xFF00E5FF : 0xFF334155);
-                      graphics.drawCenteredString(this.font, Component.literal("2. WindCharge + Elytra Legit + Mace"),
+                      graphics.drawCenteredString(this.font, Component.literal("2. WindCharge + Elytra Up/Down + Mace"),
                               rowX + 10 + btnW / 2, btnY2 + 5, m2Active ? 0xFFFFFFFF : 0xFF94A3B8);
 
                       boolean m3Active = mace.getMaceMode() == AutoElytraMaceModule.MaceMode.ELY_MACE_WIND_SPEAR;
