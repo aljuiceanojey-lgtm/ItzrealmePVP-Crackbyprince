@@ -90,15 +90,9 @@ public class AutoElytraMaceModule {
     private void handleClimbingHighPhase(Minecraft mc, LocalPlayer player, LivingEntity target) {
         equipElytraInChestSlot(mc, player);
 
-        if (!player.isFallFlying() && !player.onGround()) {
-            mc.options.keyJump.setDown(phaseTicks % 2 == 0);
-            player.tryToStartFallFlying();
-        } else {
-            mc.options.keyJump.setDown(false);
-        }
-
         Vec3 highApex = new Vec3(target.getX(), target.getY() + 20.0, target.getZ());
-        MovementUtil.moveTowardWorldPosition(mc, player, highApex, 0.0f, true, false);
+        boolean tapJumpToDeployWings = !player.isFallFlying() && !player.onGround() && (phaseTicks % 2 == 0);
+        MovementUtil.moveTowardWorldPosition(mc, player, highApex, 0.0f, true, tapJumpToDeployWings);
 
         double altitudeAboveTarget = player.getY() - target.getY();
         if (altitudeAboveTarget < 16.0 && rocketCooldownTicks == 0) {
@@ -243,4 +237,4 @@ public class AutoElytraMaceModule {
     public void setMaceTargetMobs(boolean maceTargetMobs) {
         this.maceTargetMobs = maceTargetMobs;
     }
-          }
+}
